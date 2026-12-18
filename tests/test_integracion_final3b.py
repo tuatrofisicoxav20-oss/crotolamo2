@@ -17,6 +17,7 @@ Contra procesos reales (el fake server tras un `sh -c`) y la Memoria de verdad.
 from __future__ import annotations
 
 import os
+import shlex
 import signal
 import sys
 import threading
@@ -235,7 +236,7 @@ def terco(tmp_path, mcp_limpio):
     script.write_text(_TERCO, encoding="utf-8")
     pidfile = tmp_path / "terco.pid"
     # '; true': sh no hace exec y queda de launcher (que SÍ muere con SIGTERM).
-    orden = f"{sys.executable} {script} {pidfile} {FAKE}; true"
+    orden = shlex.join([sys.executable, str(script), str(pidfile), str(FAKE)]) + "; true"
     names = _registrar({"terco": {"command": ["sh", "-c", orden],
                                   "env": {"FAKE_MCP_EOF_DELAY": "600"}}})
     assert "mcp_terco_echo" in names

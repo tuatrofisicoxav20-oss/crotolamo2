@@ -15,6 +15,8 @@ import sys
 import types
 from pathlib import Path
 
+import pytest
+
 from crotolamo.voice.tts import TTS
 
 
@@ -28,14 +30,23 @@ def test_stop_sets_flag(monkeypatch):
     assert len(cortes) == 1   # y corta lo que suena, no solo apunta la bandera
 
 
-def test_stop_sin_audio_en_la_maquina_no_revienta(monkeypatch):
+class _PortAudioError(Exception):
+    """Como sounddevice.PortAudioError: hereda de Exception, NO de OSError."""
+
+
+@pytest.mark.parametrize("error", [
+    OSError("PortAudio library not found"),                    # sin libportaudio
+    _PortAudioError("Error initializing PortAudio"),           # el runner: sin servidor de audio
+    ModuleNotFoundError("No module named 'sounddevice'"),      # sin la extra [voice]
+], ids=["sin_libportaudio", "portaudio_no_inicializa", "sin_modulo"])
+def test_stop_sin_audio_en_la_maquina_no_revienta(monkeypatch, error):
     """Sin PortAudio que inicialice no hay nada sonando que cortar: stop() apunta
     el corte y sigue (el barge-in y el apagado lo llaman sin mirar)."""
 
     class _SinAudio:
         def find_spec(self, nombre, path=None, target=None):
             if nombre == "sounddevice":
-                raise OSError("PortAudio library not found")
+                raise error
             return None
 
     monkeypatch.delitem(sys.modules, "sounddevice", raising=False)

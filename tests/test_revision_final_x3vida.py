@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import logging
 import os
+import shlex
 import signal
 import subprocess
 import sys
@@ -121,7 +122,7 @@ def _terco(tmp_path: Path, nombre: str = "terco", guion: str = _TERCO) -> tuple[
     script.write_text(guion, encoding="utf-8")
     pidfile = tmp_path / f"{nombre}.pid"
     # '; true': sh no hace exec y queda de launcher (que SÍ muere con SIGTERM).
-    orden = f"{sys.executable} {script} {pidfile} {FAKE}; true"
+    orden = shlex.join([sys.executable, str(script), str(pidfile), str(FAKE)]) + "; true"
     return {"command": ["sh", "-c", orden], "env": {"FAKE_MCP_EOF_DELAY": "600"}}, pidfile
 
 

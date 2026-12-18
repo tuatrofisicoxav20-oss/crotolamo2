@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import builtins
 import os
+import shlex
 import signal
 import subprocess
 import sys
@@ -77,7 +78,8 @@ def _terco(tmp_path: Path) -> tuple[list[str], dict[str, str], Path]:
     script = tmp_path / "terco.py"
     script.write_text(_TERCO, encoding="utf-8")
     pidfile = tmp_path / "terco.pid"
-    comando = ["sh", "-c", f"{sys.executable} {script} {pidfile} {FAKE}; true"]
+    orden = shlex.join([sys.executable, str(script), str(pidfile), str(FAKE)])
+    comando = ["sh", "-c", f"{orden}; true"]
     return comando, {"FAKE_MCP_EOF_DELAY": "600"}, pidfile
 
 
@@ -123,6 +125,43 @@ def test_un_close_cortado_no_deja_vivo_al_server(tmp_path, monkeypatch, corte):
             client.close()
         # Antes: ni un SIGTERM había salido aún y el nieto seguía vivo sin dueño.
         assert _esperar(lambda: not _vivo(pid), 3.0), "el server quedó huérfano"
+    finally:
+        if _vivo(pid):
+            os.kill(pid, signal.SIGKILL)
+        _recoger(client)
+
+
+@pytest.mark.parametrize("corte", [KeyboardInterrupt, SystemExit])
+def test_un_close_cortado_en_la_gracia_del_sigterm_no_deja_vivo_al_nieto(tmp_path, monkeypatch,
+                                                                         corte):
+    """El corte no llega en la gracia del EOF sino en la del SIGTERM: el wrapper `sh`
+    ya murió con el SIGTERM al grupo (proc.poll() ya no es None) y solo el nieto, que
+    lo ignora, retiene las tuberías. Es la otra mitad de la condición de close():
+    con mirar solo al hijo directo, el nieto quedaba huérfano."""
+    comando, env, pidfile = _terco(tmp_path)
+    client = StdioMCPClient("terco", comando, env)
+    client.start()
+    client.initialize(timeout=10)
+    pid = int(pidfile.read_text())
+    proc = client._proc
+    assert proc is not None
+    esperas: list[float] = []
+
+    def espera(p, timeout):
+        esperas.append(timeout)
+        if len(esperas) == 1:
+            return False                 # la gracia del EOF se agota: el terco lo ignora
+        # Segunda espera: dentro de _stop_process(SIGTERM), con la señal ya mandada.
+        assert _esperar(lambda: p.poll() is not None), "el wrapper no murió con el SIGTERM"
+        assert _vivo(pid), "el nieto ignora el SIGTERM: tenía que seguir vivo"
+        raise corte()
+
+    monkeypatch.setattr(client, "_wait_exit", espera)
+    try:
+        with pytest.raises(corte):
+            client.close()
+        assert len(esperas) == 2 and proc.poll() is not None
+        assert _esperar(lambda: not _vivo(pid), 3.0), "el nieto quedó huérfano"
     finally:
         if _vivo(pid):
             os.kill(pid, signal.SIGKILL)

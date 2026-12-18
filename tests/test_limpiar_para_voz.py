@@ -186,6 +186,16 @@ def test_split_sentences_marcador_de_lista_no_corta_pero_numero_final_si():
 
 def test_stop_sigue_funcionando_con_texto_con_formato(tmp_path, monkeypatch):
     """La limpieza es texto puro antes de sintetizar: no toca la bandera de corte."""
+    import importlib.machinery
+    import sys
+    import types
+
+    # Nunca el sounddevice de la máquina: stop() lo importa (y al importarse
+    # inicializa PortAudio). Con __spec__: speak() pregunta por él con find_spec.
+    sd = types.ModuleType("sounddevice")
+    sd.__spec__ = importlib.machinery.ModuleSpec("sounddevice", None)
+    sd.stop = lambda: None  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "sounddevice", sd)
     tts, hablado = _tts_capturando(tmp_path, monkeypatch)
     tts.stop()
     assert tts._stop_flag.is_set()
