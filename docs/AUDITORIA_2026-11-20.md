@@ -13,9 +13,13 @@ no consta aquí.
 
 **Puesta al día del 18 de diciembre.** Lo que la §11.4 dejó sin revisión
 propia se revisó en diciembre: 7 hallazgos confirmados (uno medio y seis
-bajos), ya arreglados, en otra rama que contiene a esta. Está en la §12, con
-sus propios conteos. Donde una sección anterior quedó vieja por eso, lo dice
-en el sitio y manda allí.
+bajos), ya arreglados, en otra rama que contiene a esta. Esos arreglos
+pasaron después por su propia revisión: 12 hallazgos más, todos bajos y
+todos atendidos, y un defecto anterior que salió de pasada y también se
+arregló (§12.7). Está en la §12, con sus propios conteos. Donde se vio que
+una sección anterior quedó vieja por eso, lo dice en el sitio y manda allí.
+No se releyó el informe entero buscándolas: la segunda revisión encontró
+ocho sitios que no lo decían, ya marcados, y puede quedar alguno.
 
 Marcas: **[ARREGLADO]** lleva el commit que lo arregló; **[DECISIÓN]** cambia
 algo que oyes o ves y te toca a ti. "ON" / "OFF" = activo o apagado con la
@@ -38,7 +42,8 @@ significa eso y trae la lista de comprobaciones para tu máquina.
   audio), pero al arreglarlo (`4f64649`) el CI destapó un test de esta
   auditoría que daba por hecho el orden de los archivos de una carpeta.
   Corregido ese test (`4d0d7c9`), el run 59 es **verde**: el primero desde el
-  14 de noviembre y el único que valida el código final (§1).
+  14 de noviembre y el único que valida el código final (§1). Así era en
+  noviembre: lo de diciembre lo validan los runs 61 y 64 (§12).
 - **Tamaño del trabajo.** Primera pasada: 304 hallazgos; de ellos 198
   arreglados con test, 41 quedaron como decisión tuya y 39 pasaron a rediseño de
   rendimiento. La revisión final del código ya corregido confirmó 101 defectos
@@ -111,7 +116,8 @@ significa eso y trae la lista de comprobaciones para tu máquina.
 - **Dónde se paró.** Los dos últimos bloques de arreglos (voz y apagado)
   tuvieron una revisión adversarial posterior; lo que confirmó está arreglado,
   y lo que refutó (4 de 10 hallazgos) y dos residuos de gusto quedan como
-  están (§11, §7.1). Ahí se cerró: no se abrieron más rondas de revisión.
+  están (§11, §7.1). Ahí se cerró: no se abrieron más rondas de revisión
+  hasta las de diciembre (§12).
 
 ## 1. Cómo se hizo
 
@@ -210,7 +216,8 @@ otro test tenía esa suposición.
 El run 59 (`4d0d7c9`) es **verde** en los dos jobs: ruff, mypy y pytest, con
 3863 que pasan y 3 que se saltan en Python 3.12 y en 3.11. Es el primer verde
 desde el run 50 y la única vez que el CI ha corrido la suite entera sobre el
-código final. Simular aquí el fallo del runner no bastó para predecir el CI:
+código final de noviembre (el de diciembre lo corrieron los runs 61 y 64:
+§12). Simular aquí el fallo del runner no bastó para predecir el CI:
 el segundo fallo solo lo enseñó el runner de verdad. El juez es el CI, no la
 corrida local.
 
@@ -224,7 +231,8 @@ cumplido, y revisar los arreglos de los arreglos ya rendía cada vez menos. Se
 acordó no abrir rondas nuevas: terminar lo que estaba corriendo y cerrar. Así
 se hizo. Por eso los arreglos de `22e52d2` y `3993c47` y los cambios de tests
 de `4f64649` y `4d0d7c9` no tienen revisión propia posterior, y el de
-`b81e1c2` tiene una sola ronda, de dos verificadores (§11.4).
+`b81e1c2` tiene una sola ronda, de dos verificadores (§11.4). Esa revisión
+se hizo en diciembre (§12).
 
 ## 2. Lo más grave que estaba roto (y ya no)
 
@@ -1485,8 +1493,8 @@ diseño; son las claves apagadas `fallback_shortcuts` y `stream_release` de la
 | GLM (Z.ai) | El cliente real contra servidores falsos en loopback con TLS | Latencias reales; si Z.ai manda siempre `[DONE]`; si cachea prefijos; cómo responde a un 429 |
 | mem0 | Un módulo `mem0` falso; solo el cálculo de scores se rehízo con las ruedas reales de fastembed y mem0 | Todo el camino real: Chroma, embeddings, extracción, RAM e hilos |
 | Hyprland, ydotool, flatpak, Home Assistant, Frigate | Ejecutables y servidores falsos | Todo en vivo |
-| Tu Python | La suite corre en 3.11 (openwakeword 0.6) y 3.12 (0.4) | Cuál usa tu `.venv`. Tu `ci.yml` dice que la laptop corre 3.11; si es así pip te instala openWakeWord 0.6: te aplica D16 y de las cifras de CPU valen las de 0.6. Confírmalo en el paso 1 |
-| CI de GitHub | Los dos jobs (Python 3.11 y 3.12) en ubuntu-26.04 | Verde solo en el run 59 (`4d0d7c9`). Los siete anteriores salieron en rojo sin correr un test y nadie los miró; el octavo, en rojo por un test de esta auditoría. Ningún commit intermedio del 20 de noviembre tiene una suite verde en el CI (ruff y mypy sí pasaron): solo la corrida local (§1) |
+| Tu Python | La suite corre en 3.11 (openwakeword 0.6) y 3.12 (0.4) | Cuál usa tu `.venv`. Tu `ci.yml` dice que la laptop corre 3.11; si es así pip te instala openWakeWord 0.6: te aplica D16 y de las cifras de CPU valen las de 0.6. Confírmalo en el paso 1. Puesta al día de diciembre: en otras conversaciones dijiste que tu `.venv` es Python 3.14 (el 5 de octubre, y el 12 de diciembre según el resumen de esa sesión), que no es ninguna de las dos series de esta fila; aquí no se puede ver. En el contenedor, con 3.14.6, el instalador puso openWakeWord 0.4.0: si el paso 1 te dice lo mismo, D16 no te aplica y valen las cifras de 0.4 (§12) |
+| CI de GitHub | Los dos jobs (Python 3.11 y 3.12) en ubuntu-26.04 | En noviembre, verde solo en el run 59 (`4d0d7c9`). Después también el 60 (`37976fc`, solo documentación), el 61 (`0d68638`, los arreglos de diciembre), el 62 (`82c5c0a`, solo documentación), y el 63 (`6662902`) y el 64 (`daccac0`), con lo que arregló la revisión de esos arreglos (§12.7). Los siete anteriores salieron en rojo sin correr un test y nadie los miró; el octavo, en rojo por un test de esta auditoría. Ningún commit intermedio del 20 de noviembre tiene una suite verde en el CI (ruff y mypy sí pasaron): solo la corrida local (§1) |
 
 Una nota más: los tiempos de apagado de la §2 y de D20 se midieron con
 procesos sueltos y señales reales, no con `systemctl stop`.
@@ -1496,6 +1504,11 @@ procesos sueltos y señales reales, no con `systemctl stop`.
 En orden, con la rama ya en la laptop
 (`git fetch origin && git checkout claude/optimistic-ride-iloitn`). Cada paso
 dice qué resultado es "ok". Los comandos van desde la raíz del repo.
+
+Puesta al día de diciembre: esa rama es la de noviembre y no trae los
+arreglos de la §12. Están en `claude/elegant-hawking-3rhcrf`, que la contiene
+entera: si quieres probarlos (y para la comprobación a mano de la §12.6,
+que en la rama de noviembre sale mal), es el mismo comando con ese nombre.
 
 1. **Instalar lo nuevo.** Reescribe los units con la ruta real, recarga systemd
    y, con `--start`, reinicia el servicio (sin `--start` el instalador no
@@ -1527,6 +1540,10 @@ dice qué resultado es "ok". Los comandos van desde la raíz del repo.
    descargar en la caché de Hugging Face: 1 saltado; en el runner de GitHub
    se saltan 3); `pytest -q -rs` dice cuál y por qué. Si `.venv` no tiene
    pytest: `.venv/bin/pip install -e '.[dev]'`.
+
+   Puesta al día de diciembre: con los arreglos de la §12 la suite tiene
+   3893 tests, no 3866. Si corres esa rama, donde este paso dice 3866
+   cuenta 3893 (aquí salió `3890 passed, 3 skipped`).
 
    Si falla `test_find_in_project_recorta_una_linea_kilometrica`, a tu copia
    le falta el commit `4d0d7c9` (§1): el fallo es del test, no del producto.
@@ -2089,17 +2106,28 @@ tres sitios:
 
 - **El CI de GitHub**, run 61: verde en Python 3.11 y 3.12.
 - **Aquí, en Python 3.12.**
-- **Aquí, en Python 3.14.6**, la serie de tu `.venv`, que en noviembre no se
-  pudo correr (§11.2). Es la primera vez que esta rama corre en 3.14. Lo que
+- **Aquí, en Python 3.14.6**, la serie que dijiste que usa tu `.venv` (aquí
+  no se puede ver; la §8 lo daba por no sabido y apuntaba a 3.11: queda
+  anotado en su tabla), que en noviembre no se pudo correr (§11.2). Es la
+  primera vez que esta rama corre en 3.14. Lo que
   eso prueba es acotado: que el código y sus tests no dependen de algo que
   3.14 cambió (por ejemplo, los hilos que el cierre arranca durante la
   salida del intérprete sí arrancan). Sigue siendo un contenedor, con sus
   versiones de las librerías y no las de tu laptop.
 
-El commit que trae esta sección va detrás y solo toca documentación: su run
-de CI no consta aquí.
+El commit que trajo esta sección (`82c5c0a`) solo tocaba documentación; su
+run de CI, el 62, también salió verde. Lo que vino después, la revisión de
+estos arreglos y su reparación, está en la §12.7, con sus commits y su
+conteo de tests (3893).
 
 ### 12.1 El Ctrl-C durante la salida ya no deja vivo a un server MCP (medio)
+
+Solo te toca si tienes `[mcp]` activo (va apagado de fábrica) con algún
+server que no sale cuando se le cierra stdin. Con uno que sí sale no pasaba:
+en las pruebas de control (9 de 9) el shell terminaba a los 0.03 a 0.05 s
+del primer Ctrl-C, antes de que el teclado repita, y el server no quedaba
+vivo. "El server" de las cifras de abajo es siempre uno de prueba que no
+sale al cerrarle stdin ("sordo al EOF") o que además ignora SIGTERM.
 
 Era el inciso (c) de "dejado sin arreglar" de la §9. La revisión lo
 confirmó en vez de darlo por documentado, por tres cosas que la §9 no decía:
@@ -2114,7 +2142,9 @@ confirmó en vez de darlo por documentado, por tres cosas que la §9 no decía:
   dejaba muerto 3 de 3. La frase de la §9 "el cierre en serie de antes tenía
   la misma debilidad" solo vale para el server que además ignora SIGTERM.
 - **El mismo hueco estaba en el arranque** y no constaba en el informe: con
-  dos o más servers que aún no han contestado (uno que tarda en arrancar),
+  dos o más servers que aún no han contestado y que tampoco salen al
+  cerrarles stdin (los de prueba no contestaban nunca; con dos que solo
+  tardan en arrancar y sí salen, a los 4 s ya no quedaba ninguno: 3 de 3),
   un Ctrl-C y otra señal detrás (otro Ctrl-C, o el SIGHUP o SIGTERM del
   shell) los dejaba vivos a todos, 15 de 15. Con un solo server no pasaba:
   ahí sí actuaba `3993c47`.
@@ -2127,7 +2157,8 @@ arreglo de `3993c47` no lo veía porque el Ctrl-C solo llega al hilo principal.
 
 **[ARREGLADO]** `f3a05c2`. Al salir, detrás del cierre educado, corre un
 último recurso (`bridge.kill_leftovers()`): SIGKILL, sin esperar, al grupo de
-cada server lanzado que siga vivo o reteniendo sus tuberías. Medido después
+cada server lanzado que siga vivo o reteniendo sus tuberías (desde
+`ebf63e6`, solo si su cierre no terminó: §12.7). Medido después
 con el arnés del escéptico y a ritmo de teclado: **0 servers vivos en 36
 salidas cortadas**. Por tubería y por una terminal de verdad; con un segundo
 Ctrl-C suelto y con la tecla mantenida; con un server sordo al EOF y con uno
@@ -2139,7 +2170,8 @@ Lo que cambia para ti y lo que no:
 - **Sin cortar la salida, nada cambia.** El cierre sigue siendo el educado
   (1.07 s con un server sordo al EOF, 3.0 a 3.1 s con uno que ignora
   SIGTERM) y un server lento termina su limpieza solo. Hay un test que lo
-  vigila.
+  vigila. Con `f3a05c2` a secas había una excepción, rara, que encontró la
+  revisión de estos arreglos y cerró `ebf63e6` (§12.7).
 - **Si cortas la salida con Ctrl-C, el remate no espera a nadie.** También
   mata al server bien hecho pero lento que estaba a media limpieza tras el
   EOF; antes de este cambio la terminaba solo. Es el mismo criterio de
@@ -2155,7 +2187,8 @@ cortarlo a él. A ritmo de teclado no pasa (las señales llegan cada 33 ms o
 más y el remate tarda microsegundos). Con ráfagas de laboratorio sí:
 llamándolo una sola vez, como hacía el prototipo de la revisión, el server
 quedaba vivo en 7 de 45 salidas bajo ráfagas de 1000 a 8000 SIGINT por
-segundo. Por eso va dos veces (pegado al corte y otra vez detrás). Con las
+segundo (en un lote anterior, de 200 a 3000 por segundo, en 0 de 36). Por
+eso va dos veces (pegado al corte y otra vez detrás). Con las
 dos: 0 de 80 a 300, 1000, 3000 y 20000 por segundo, y 3 de 55 a 8000. Ningún
 teclado llega a eso; un script que mande señales en bucle, sí.
 
@@ -2171,7 +2204,7 @@ el proceso sale:
 | Un Ctrl-C cada | Antes | Después (`41f0e39`) |
 |---|---|---|
 | 33 ms (teclado) | sale a los 2.0 s; "apagado" 61 veces | 2.0 s; una vez |
-| 14 ms o menos | sale con los dos servers **vivos** | 2.0 s; servers muertos; una vez |
+| 14 ms o menos | sale con los dos servers **vivos**, y antes cuanto más rápida la ráfaga (1.7 s a 12 ms, 0.15 s a 1 ms) | 2.0 s; servers muertos; una vez |
 | 33 ms y una extracción de memoria lenta pendiente | 8.2 s; 250 veces; los dos servers **vivos** | 2.0 s; servers muertos; una vez |
 
 Lo de los servers vivos era por la pila: con unas 140 señales anidadas el
@@ -2180,11 +2213,51 @@ salía sin matar a nadie. Pedía un server que ignore SIGTERM y además una
 ráfaga más rápida que un teclado, o mantener la tecla 8 a 10 s con una
 extracción lenta pendiente: por eso es bajo. Lo corriente era lo otro: el
 mensaje repetido y, con una extracción pendiente, el listener que no salía
-mientras tuvieras la tecla pulsada.
+mientras tuvieras la tecla pulsada. Como servicio no hay tecla: por defecto
+systemd manda la señal de parada una sola vez (la unidad no trae `KillSignal`
+ni `ExecStop`); no se comprobó bajo systemd real (§8).
 
 **[ARREGLADO]** `41f0e39`: el apagado corre una vez y la señal repetida no
-hace nada. No se pierde ninguna válvula: repetir la señal nunca aceleró la
-salida (la alargaba) y todos los pasos del apagado tienen tope.
+hace nada. Este párrafo decía que con eso no se perdía ninguna válvula, que
+repetir la señal "nunca aceleró la salida" y que todos los pasos del apagado
+tienen tope. La revisión de estos arreglos midió que no era verdad (§12.7).
+Lo medido:
+
+- **A ritmo de teclado, repetir la señal no acortaba la salida**: 2.0 s con
+  una señal y 2.0 s con la tecla mantenida (8.2 s con una extracción
+  pendiente). La ráfaga sí la acortaba (0.15 a 1.7 s), pero rompiendo el
+  apagado: salía con los servers vivos. Ahora esa ráfaga tarda 2.0 s y los
+  mata. Es el único caso en que la salida se alargó, y es lo correcto.
+- **Con el D-Bus colgado sí se perdió un atajo.** La segunda señal saltaba
+  la reposición de la música: con cuatro reproductores atenuados, el
+  listener salía a los 1.5 s en vez de a los 8.0 s, sin intentar los tres
+  que faltaban, que se quedaban bajitos. Ahora los intenta todos, y lo que
+  tarda depende de cómo repitas. Con señales mandadas con `kill`, 8.0 s se
+  repitan o no. Con Ctrl-C tecleados en la terminal, 6.5 s con dos
+  pulsaciones y 0.6 s con la tecla mantenida: cada Ctrl-C tecleado mata
+  también al `playerctl` colgado de ese momento, que comparte el grupo de
+  primer plano. Las cifras de tecla son de un `playerctl` de mentira en una
+  terminal de prueba (pty); con el real no se probó.
+- **Con la salida atascada se perdió otro** (la terminal parada con Ctrl-S,
+  o `stdout` a una tubería llena que nadie lee). El aviso "Crotolamo
+  apagado" es lo primero del apagado y su escritura no tenía plazo: el
+  listener se quedaba ahí, antes de mandar nada a los servers. Antes de
+  `41f0e39` la segunda señal lo desatascaba sin querer. Con `41f0e39` a
+  secas ya no, y solo quedaba matarlo con SIGKILL (servers MCP vivos y el
+  HUD sin su idle). En la terminal parada solo pasaba con señales mandadas
+  con `kill`: un Ctrl-C tecleado ahí reanuda la salida.
+  **[ARREGLADO]** `d9bddec`: el aviso ya no espera a la salida. Si en
+  0.25 s no admite escritura, se pierde el aviso y el apagado sigue: con
+  una sola señal sale a los 2.3 s con un server que ignora SIGTERM. Antes
+  de este cambio una sola señal no bastaba, tampoco en noviembre, y con la
+  salida sin búfer que usa el servicio no bastaban ni dos.
+
+Límite que queda, medido: con la terminal parada, si además el apagado tiene
+que escribir un aviso de error (un reproductor que rechaza su volumen), se
+queda en esa escritura hasta que sueltes la salida (Ctrl-Q, o un Ctrl-C
+tecleado en esa terminal) o lo mates. Antes de `41f0e39` salía a la tercera
+señal. Cerrarlo pide un tope duro para todo el apagado: otro diseño, que no
+se hizo.
 
 ### 12.3 Solo tests: cuatro confirmados (bajos)
 
@@ -2201,7 +2274,9 @@ los otros tres.
   hijo directo sigue vivo *o* si alguien retiene las tuberías. Los tests
   solo ejercían la primera mitad: quitando la segunda, la suite entera
   seguía verde (3863 pasan) y el nieto de un wrapper (`sh -c`, `npx`, `uvx`)
-  quedaba huérfano. Hay test nuevo para esa mitad.
+  quedaba huérfano. Hay test nuevo para esa mitad. Puesta al día: la primera
+  mitad tampoco la distinguía ningún test (quitándola, la suite también
+  seguía verde); desde `6662902` cada mitad tiene el suyo (§12.7).
 - **El test "sin audio en la máquina" probaba otro error.** Simulaba
   `OSError` (falta la librería), no el `PortAudioError` del runner de
   GitHub, que es el caso que el propio test nombra y no hereda de `OSError`.
@@ -2227,8 +2302,10 @@ ya el `sounddevice` instalado (antes, uno).
   suceso de la §12.1 por otra rama del código, a la que solo se llega
   forzándola en los intérpretes probados. No pedía arreglo propio: lo cubre
   el mismo cambio, y tiene su test.
-- **SIGQUIT (Ctrl-\\) y SIGKILL dejan vivos a los servers.** Cierto, y no es
-  un defecto: son las dos formas de matar un proceso sin dejarle hacer nada.
+- **SIGQUIT (Ctrl-\\) y SIGKILL dejan vivos a los servers que no salen al
+  cerrarles stdin.** Cierto (el que sí sale muere solo en pocos segundos), y
+  no es un defecto: son las dos formas de matar un proceso sin dejarle hacer
+  nada.
   Atender SIGQUIT cambiaría lo que hace Ctrl-\\ y un guardián externo sería
   una pieza nueva. No se hizo; si lo quieres, es una decisión tuya, como las
   de la §7. Como servicio, a los servers los limpia el cgroup de systemd.
@@ -2266,11 +2343,11 @@ probar, dilo y entra como las demás decisiones de la §7.
 
 ### 12.6 Dónde se paró esta vez
 
-Una ronda de revisión y una de arreglos. A estos arreglos les falta lo
-mismo que la §11.4 echaba en falta en los de noviembre: que los revise
-alguien que no los escribió. Esa revisión está en marcha al escribir esto,
-con una sola ronda de reparación prevista; su resultado se añade al final de
-esta sección cuando acabe. Queda sin hacer, a sabiendas:
+Una ronda de revisión y una de arreglos. A esos arreglos les faltaba lo
+mismo que la §11.4 echaba en falta en los de noviembre: que los revisara
+alguien que no los escribió. Esa revisión se hizo, con una sola ronda de
+reparación detrás; su resultado está en la §12.7. Queda sin hacer, a
+sabiendas:
 
 - **El resto de las ráfagas** de la §12.1 (3 de 55 a 8000 señales por
   segundo). Cerrarlo del todo pide otro diseño; no lo justifica ningún uso
@@ -2278,9 +2355,150 @@ esta sección cuando acabe. Queda sin hacer, a sabiendas:
 - **Las observaciones de voz** de la §12.5 y la defensa ante SIGQUIT de la
   §12.4: son tuyas.
 - **Python 3.11** no se corrió aquí con la extra de voz: lo cubrió el CI
-  de GitHub (run 61, verde).
+  de GitHub (runs 61 y 64, verdes).
 - **Tu laptop.** La lista de la §8 sigue entera y es la que manda. De esta
   ronda, lo único que se puede comprobar a mano pide tener `[mcp]` activo
   con un server que no salga al cerrarle stdin: abre el shell, escribe
   `salir` y deja pulsado Ctrl-C; después, `pgrep -af` con el comando de ese
   server no debe encontrar nada.
+
+### 12.7 La revisión de estos arreglos: doce hallazgos, todos bajos
+
+Los cinco commits de la §12 (de `8d7296b` a `82c5c0a`) los revisaron después
+cuatro agentes que no los escribieron: uno el remate del bridge, otro la
+guarda del listener, otro los tests y otro este informe. Cada hallazgo pasó
+por un escéptico con arnés propio. **Doce hallazgos; los doce confirmados y
+los doce bajos**: dos defectos que los propios arreglos de diciembre
+introdujeron, cuatro huecos en sus tests y seis frases, del código y de este
+informe, que afirmaban más de lo medido o callaban una condición. El revisor
+del informe no encontró ninguna cifra inventada ni ningún "arreglado" que no
+lo estuviera. Se hizo una sola ronda de reparación:
+
+| Commit | Qué lleva |
+|---|---|
+| `ebf63e6` | El remate ya no señala al grupo de un server cuyo cierre terminó |
+| `d9bddec` | El aviso del apagado ya no espera a una salida atascada |
+| `6662902` | Solo tests: los cuatro huecos |
+| `daccac0` | El cierre ya no se fía de un hilo que Python da por terminado (3.11 y 3.12): el defecto que salió de pasada |
+
+Con los cuatro la suite tiene 3893 tests (doce más). En `daccac0`:
+3890 pasan y 3 se saltan, con `ruff` y `mypy` limpios, en el CI de
+GitHub (run 64, Python 3.11 y 3.12) y aquí en 3.12 y en 3.14.6. El run
+63, el de `6662902`, también salió verde (3884 y 3). El commit que trae
+esta sección va detrás y solo toca `docs/`: su run de CI no consta aquí.
+
+**Los dos del producto.**
+
+- **El remate podía matar a un proceso que no era suyo** (lo introdujo
+  `f3a05c2`). Hacían falta cuatro cosas a la vez: un server MCP que deje un
+  proceso suelto, en otra sesión, con sus tuberías heredadas (lo que hace
+  una tool que abre una app sin redirigirle la salida); que ese server falle
+  y Crotolamo lo retire a media sesión; que pase tanto tiempo que el sistema
+  dé la vuelta entera a los números de proceso; y que el número que tenía
+  el server le toque a otro proceso tuyo que sea líder de su grupo.
+  Entonces, al salir Crotolamo con normalidad y sin que nadie cortase nada,
+  el remate le mandaba SIGKILL a ese proceso. Reproducido con procesos de
+  verdad, forzando la reutilización del número en un espacio de procesos
+  aparte: con `82c5c0a` el ajeno moría; con `37976fc` y con el arreglo,
+  sobrevive. No se midió cada cuánto se daría en una máquina real. Por
+  lectura del código, sin correrlo, le tocaba también al listener cuando
+  sale sin señal (el micrófono se rinde), que es el proceso que vive días.
+  **[ARREGLADO]** `ebf63e6`: el remate solo toca a los servers cuyo cierre
+  no terminó. Al que ya recorrió su cierre entero se le mandó todo lo que
+  se le podía mandar, y otra señal a su grupo solo podía alcanzar a un
+  ajeno. Con eso vuelve a ser verdad la frase de la §12.1 "sin cortar la
+  salida, nada cambia". Medido después sobre el código final, con el mismo
+  arnés de la §12.1 y a ritmo de teclado: 36 salidas cortadas, 0 con un
+  server vivo. Los controles sin corte, igual que antes: 1.07 s el server
+  sordo al EOF, 3.03 s el que ignora SIGTERM, 0.06 s el bueno, y el lento
+  termina su limpieza en 0.67 s.
+  Resto que queda: un programa que usara el bridge por su cuenta, atrapase
+  el Ctrl-C a medio cierre y siguiera vivo volvería a señalar a ese grupo
+  al salir. Ni el shell ni el listener hacen eso: ahí todo corte acaba el
+  proceso.
+- **Con la salida atascada, la segunda señal ya no sacaba al listener** (lo
+  introdujo `41f0e39`). Está contado en la §12.2, con su arreglo
+  (`d9bddec`) y el límite que queda.
+
+**Los cuatro de tests** (`6662902`; ninguno toca el producto).
+
+- El test de punta a punta del Ctrl-C (el shell y la señal de verdad)
+  **pasaba en vacío con la suite lanzada en segundo plano** (`pytest &`,
+  `nohup`). Ahí el proceso hereda la señal ignorada: el Ctrl-C del test no
+  cortaba nada, el server moría por el cierre educado y el test salía verde
+  sin haber probado el arreglo. En primer plano y en el CI sí lo probaba.
+  Ahora el hijo repone la señal y el test exige ver el corte.
+- Ese mismo test, si fallaba en su primer paso, dejaba un server de prueba
+  vivo diez minutos. Ya lo mata.
+- De la condición de dos mitades de `3993c47` (§12.3), la primera tampoco
+  la distinguía ningún test. Hay test nuevo: ahora cada mitad tiene el suyo.
+- Dos promesas del remate no tenían test: que no espera a nadie y que el
+  fallo al rematar a un server no deja sin rematar al siguiente. Ya los
+  tienen. La primera importa: con un remate que esperase 2 s, el Ctrl-C
+  dejaba de acortar la salida y, con una autorrepetición de 40 por segundo
+  o más, el server volvía a quedar vivo (4 de 4), con la suite en verde.
+
+Cada cambio de test de estos tres commits se comprobó en una copia sin su
+arreglo, o con el defecto puesto: los siete fallan como deben, y con el
+arreglo pasan.
+
+**Los seis de texto** (sin cambio de comportamiento).
+
+- Un comentario y un docstring de `bridge.py` decían que el remate "nunca
+  lanza" y que no hay racha de Ctrl-C que lo deje a medias. Con ráfagas no
+  es verdad: es el límite de la §12.1. Ahora dicen el límite.
+- La §12.2 y un docstring del listener decían que repetir la señal "nunca
+  aceleró la salida" y que no se perdía ninguna válvula. Lo vieron dos
+  revisores por separado y cuenta como dos de los doce. La §12.2 lleva
+  ahora lo medido. El mensaje del commit `41f0e39` trae la misma frase y no
+  se corrige sin reescribir la historia: vale lo que dice la §12.2.
+- La §12 daba por hecho que tu `.venv` es Python 3.14, mientras la §8 decía
+  que no se sabe y apuntaba a 3.11. El dato no sale de nada que se vea
+  aquí, sino de lo que dijiste en otras conversaciones. La §12 lo dice
+  ahora así y la fila de la §8 lleva su nota, con lo que cambiaría para D16.
+- La cabecera prometía que todo lo que quedó viejo lo decía en su sitio. No
+  era así en siete sitios de las §0, §1 y §8, entre ellos el "3866 passed"
+  de la lista de la laptop y la rama que esa lista manda traer, que es la
+  de noviembre. Marcados.
+- Las §12.1, §12.2 y §12.4 no decían a quién le tocaba: `[mcp]` va apagado
+  de fábrica y hace falta un server que no salga cuando se le cierra stdin.
+  Ahora va al principio de la §12.1.
+
+**Un defecto más, anterior a diciembre, que salió de pasada.** Uno de los
+escépticos vio, sin seguirlo, un fallo del propio Python que podía afectar
+al cierre de `3993c47` (noviembre). Se comprobó aparte y es cierto. En
+Python 3.11 y 3.12, un Ctrl-C (o el SIGTERM o SIGHUP del shell) que corta
+la espera de un hilo deja a ese hilo marcado como terminado aunque siga
+corriendo. Si eso pasaba mientras el shell retiraba un server colgado, o
+abandonaba uno en el arranque, y el server era un wrapper que redirige su
+stderr con un nieto que ignora SIGTERM, el cierre ya no veía a nadie vivo:
+no mandaba su SIGKILL, el remate de la salida tampoco, y el nieto
+sobrevivía a Crotolamo. Medido con procesos y señales de verdad: 6 de 6 en
+3.11 y en 3.12, y 5 de 5 saliendo por el bridge; 0 en 3.13 y en 3.14. Los
+tests de noviembre no lo veían porque inyectan el corte sin pasar por esa
+espera. En 3.14, la versión que dijiste que usa tu `.venv`, el fallo no
+existe; el CI corre justo en las dos donde sí.
+
+**[ARREGLADO]** `daccac0`: cada hilo de tubería apunta él mismo que sigue
+corriendo, y el cierre mira esa marca además de lo que diga Python. Este
+arreglo sí pasó por un verificador que no lo escribió, con arnés propio:
+288 casos en las cuatro versiones (con el código anterior queda huérfano
+en todos los de 3.11 y 3.12; con el arreglo, en ninguno), 84 cortes a un
+tiempo al azar dentro del cierre sin un solo huérfano, y 22 escenarios sin
+corte por versión sin ninguna diferencia de señales, tuberías ni tiempos
+frente al código anterior. Con un `fork` de verdad, los servers del
+proceso padre siguen vivos. Tiene cuatro tests (seis casos); uno de ellos y
+un retoque a otro son de ese verificador. Lo que no se midió: el shell y el
+listener de punta a punta con este caso (se midieron el cliente y el
+bridge), el SIGHUP y las ráfagas.
+
+**Dónde se paró.** Una ronda de revisión y una de reparación, como estaba
+dicho. Los tres primeros commits de la reparación no tienen revisión propia
+de otro agente: se comprobaron con la suite en los tres sitios, con las
+siete comprobaciones de arriba y repitiendo las mediciones con procesos de
+verdad sobre el código final. El cuarto sí la tuvo, porque toca el corazón
+del cliente MCP. No se abrió otra ronda: es el tope que se fijó al empezar,
+por la misma razón de la §1. Lo que eso deja fuera, para que lo sepas: la
+segunda ronda no encontró nada medio ni alto, pero sí dos defectos bajos
+que los arreglos de la primera habían metido. Es razonable esperar que en
+estos últimos quede algo de ese tamaño sin ver.
