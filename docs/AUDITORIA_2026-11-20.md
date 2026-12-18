@@ -11,6 +11,12 @@ corrige un test (§1): no cambia el producto ni el número de tests. El commit
 que trae esta versión del informe va detrás y solo toca `docs/`: su run de CI
 no consta aquí.
 
+**Puesta al día del 18 de diciembre.** Lo que la §11.4 dejó sin revisión
+propia se revisó en diciembre: 7 hallazgos confirmados (uno medio y seis
+bajos), ya arreglados, en otra rama que contiene a esta. Está en la §12, con
+sus propios conteos. Donde una sección anterior quedó vieja por eso, lo dice
+en el sitio y manda allí.
+
 Marcas: **[ARREGLADO]** lleva el commit que lo arregló; **[DECISIÓN]** cambia
 algo que oyes o ves y te toca a ti. "ON" / "OFF" = activo o apagado con la
 config de fábrica (`config/crotolamo.toml`).
@@ -636,7 +642,9 @@ Cada una se contrastó con el historial de git antes de llamarla regresión.
   inventó: si un Ctrl-C (o, desde `f460fc0`, el SIGTERM o SIGHUP del shell)
   cortaba el cierre de un server colgado, nadie lo remataba y sobrevivía. Lo
   cazó la revisión posterior del apagado; arreglado en `3993c47`. El Ctrl-C
-  durante la salida del shell es otro camino y sigue dejándolo vivo (§9).
+  durante la salida del shell era otro camino y lo seguía dejando vivo; para
+  el server que solo es sordo al EOF, esa ventana también la abrió `6508165`.
+  Lo cerró la revisión de diciembre (§12.1).
 - **Apagado.** La pausa de 120 s de la extracción (nueva en `bdb4e6b`) hacía
   que parar el servicio en ese rato esperara 2 s en balde y perdiera lo
   encolado. Arreglado en `f460fc0`.
@@ -1523,9 +1531,10 @@ dice qué resultado es "ok". Los comandos van desde la raíz del repo.
    Si falla `test_find_in_project_recorta_una_linea_kilometrica`, a tu copia
    le falta el commit `4d0d7c9` (§1): el fallo es del test, no del producto.
 
-   Correr la suite no abre el micrófono ni hace sonar nada: de los 3866
-   tests, uno solo llega al `sounddevice` de verdad, y lo único que hace es
-   importarlo y llamar a `stop()`.
+   Correr la suite no abre el micrófono ni hace sonar nada. Hasta diciembre
+   un test llegaba al `sounddevice` de verdad (lo importaba y llamaba a
+   `stop()`, sin abrir nada); desde `0d68638` lleva un doble y ya no llega
+   ninguno (§12.3).
 
 3. **Doctor.** Con `launch.sh`, no con `python -m crotolamo doctor` a secas
    (D43).
@@ -1808,11 +1817,14 @@ dice qué resultado es "ok". Los comandos van desde la raíz del repo.
   señal), SIGTERM y SIGHUP se ignoran hasta que el proceso termina (la salida
   tiene tope; Ctrl-C y SIGKILL siguen valiendo); (b) al cerrar la terminal el
   proceso acaba con una traza que nadie ve y código 1, pero la limpieza
-  corre; (c) un Ctrl-C durante esa salida corta el paso en curso; si cae
-  mientras se cierran los servers MCP, el server queda vivo: medido en
-  `f460fc0` y otra vez en `b81e1c2` (4 de 4, con un server sordo al EOF y
-  con uno que ignora SIGTERM). El arreglo de `3993c47` no cubre este camino,
-  y el cierre en serie de antes tenía la misma debilidad.
+  corre; (c) un Ctrl-C durante esa salida corta el paso en curso (si era el
+  vaciado de la memoria, la extracción del último turno se pierde). Hasta
+  diciembre, si caía mientras se cerraban los servers MCP, el server quedaba
+  vivo: medido en `f460fc0` y otra vez en `b81e1c2` (4 de 4, con un server
+  sordo al EOF y con uno que ignora SIGTERM); el arreglo de `3993c47` no
+  cubría ese camino. **Esa parte ya está arreglada** (§12.1), y allí se
+  corrige una frase que estaba aquí: lo de que el cierre en serie de antes
+  tenía la misma debilidad solo vale para el server que ignora SIGTERM.
 
 ## 10. Ideas de eficiencia (no implementadas)
 
@@ -1988,7 +2000,8 @@ de los dos commits, la suite caza 26). Seis hallazgos, ninguna decisión:
   Ctrl-C, o el SIGTERM o SIGHUP del shell, llegaba mientras se retiraba un
   server colgado, el cierre se abandonaba y nadie lo seguía. Ahora quien
   corta manda SIGKILL al grupo antes de irse. **[ARREGLADO]** `3993c47`. No
-  cubre el Ctrl-C durante la salida del shell (§9).
+  cubría el Ctrl-C durante la salida del shell, ni el del arranque con dos o
+  más servers: cerrados en diciembre (§12.1).
 - **Confirmados (bajos, solo tests): el fallo suelto de
   `test_sighup_apaga_limpio_como_sigterm`** y el mismo hueco en los tests de
   señales del shell. Carrera del test: su proceso hijo esperaba la señal en
@@ -1997,6 +2010,7 @@ de los dos commits, la suite caza 26). Seis hallazgos, ninguna decisión:
   esperando en tramos, 0 en 3000. Los del shell solo se colgaron a
   propósito, con gdb (40 de 40 corridas bajo carga pasaron). El listener no
   tenía la culpa. **[ARREGLADO]** `3993c47`, sin cambiar lo que comprueban.
+  Quedó fuera un tercer hijo con el mismo esqueleto (§12.3).
 - **Refutado: `close_all()` puede volver con un retiro ajeno todavía
   cerrando.** La carrera existe y el cierre en paralelo de `09aeedb` la
   ensanchó (provocándola a propósito: 1 de 40, 4 de 40 y 3 de 60; antes, 0
@@ -2012,10 +2026,11 @@ de los dos commits, la suite caza 26). Seis hallazgos, ninguna decisión:
 Visto y sin hallazgo. El cierre en paralelo arranca hilos durante la salida
 del intérprete, cosa que la documentación de Python da por prohibida desde
 3.12; en 3.12.3 y 3.13.18 arranca, y forzando el fallo cae al cierre en serie
-y cierra todo. No se pudo correr en Python 3.14. Y el tope de 8 s del apagado
-como servicio cuenta desde que arranca el manejador de Python, no desde el
-SIGTERM de systemd: con el hilo principal dentro de una llamada en C arrancó
-0.42 y 1.67 s tarde. Solo pesa en el loop simple y en el terreno de D20.
+y cierra todo. No se pudo correr en Python 3.14 (en diciembre sí: §12). Y el
+tope de 8 s del apagado como servicio cuenta desde que arranca el manejador
+de Python, no desde el SIGTERM de systemd: con el hilo principal dentro de
+una llamada en C arrancó 0.42 y 1.67 s tarde. Solo pesa en el loop simple y
+en el terreno de D20.
 
 ### 11.3 El CI de GitHub
 
@@ -2040,3 +2055,232 @@ flujo iba a abrir una ronda de reparación para esos dos residuos; se paró
 antes de que tocara nada, con los archivos byte a byte iguales a los
 verificados. No se abrió ninguna ronda de revisión más. Lo que queda abierto
 es lo de la §7; lo que falta por validar, lo de la §8.
+
+La revisión que este apartado daba por pendiente (la de `3993c47`,
+`22e52d2`, `4f64649` y `4d0d7c9`) se hizo el 18 de diciembre: es la §12.
+
+## 12. Adenda de diciembre: la revisión que la §11.4 dejó pendiente
+
+El 18 de diciembre se revisó, sobre `37976fc`, lo que la §11.4 dejó sin
+revisión propia: el producto de `3993c47`, el Ctrl-C durante la salida que la
+§9 daba por no arreglado, las listas y el VAD de `22e52d2` y `b81e1c2`, y los
+tests de `4f64649` y `4d0d7c9`. Cuatro revisores; después, cada hallazgo pasó
+por un escéptico que lo reprodujo con un arnés propio, sin usar el del
+revisor. Diez hallazgos: **7 confirmados (uno medio y seis bajos), todos
+arreglados, y 3 refutados**. La parte de voz salió sin hallazgos.
+
+Igual que el resto del informe: **nada de esto se probó en tu laptop** (§8).
+Se hizo en un contenedor, con procesos, terminales (pty) y señales de verdad,
+pero sin micrófono, sin systemd y con servers MCP de prueba, no los tuyos.
+
+Los commits van en la rama `claude/elegant-hawking-3rhcrf`, que parte de
+`37976fc` y la contiene entera:
+
+| Commit | Qué lleva |
+|---|---|
+| `8d7296b` | Solo tests: el tercer hijo que esperaba la señal en una sola llamada (§12.3) |
+| `f3a05c2` | El Ctrl-C que corta la espera de un cierre MCP ya no deja vivo al server (§12.1) |
+| `41f0e39` | La señal repetida ya no reinicia el apagado del listener (§12.2) |
+| `0d68638` | Solo tests: cuatro huecos de los tests de noviembre (§12.3) |
+
+Al cierre la suite tiene 3881 tests (eran 3866). En `0d68638`: 3878 pasan y
+3 se saltan (los de siempre: §8, paso 2), con `ruff` y `mypy` limpios, en
+tres sitios:
+
+- **El CI de GitHub**, run 61: verde en Python 3.11 y 3.12.
+- **Aquí, en Python 3.12.**
+- **Aquí, en Python 3.14.6**, la serie de tu `.venv`, que en noviembre no se
+  pudo correr (§11.2). Es la primera vez que esta rama corre en 3.14. Lo que
+  eso prueba es acotado: que el código y sus tests no dependen de algo que
+  3.14 cambió (por ejemplo, los hilos que el cierre arranca durante la
+  salida del intérprete sí arrancan). Sigue siendo un contenedor, con sus
+  versiones de las librerías y no las de tu laptop.
+
+El commit que trae esta sección va detrás y solo toca documentación: su run
+de CI no consta aquí.
+
+### 12.1 El Ctrl-C durante la salida ya no deja vivo a un server MCP (medio)
+
+Era el inciso (c) de "dejado sin arreglar" de la §9. La revisión lo
+confirmó en vez de darlo por documentado, por tres cosas que la §9 no decía:
+
+- **No hacía falta un segundo Ctrl-C a propósito.** Basta dejar la tecla
+  pulsada: la autorrepetición del teclado manda el segundo. Con retardos de
+  250 a 660 ms y de 25 a 30 repeticiones por segundo, el server quedaba vivo
+  en 15 de 15 salidas. Con un segundo Ctrl-C suelto, en 18 de 18.
+- **Para el server que solo es sordo al EOF, la ventana la abrió la propia
+  auditoría.** Es la gracia de 1 s que `6508165` le da al server tras cerrarle
+  stdin. En `f316103` (el `main` de GitHub) la misma tecla mantenida lo
+  dejaba muerto 3 de 3. La frase de la §9 "el cierre en serie de antes tenía
+  la misma debilidad" solo vale para el server que además ignora SIGTERM.
+- **El mismo hueco estaba en el arranque** y no constaba en el informe: con
+  dos o más servers que aún no han contestado (uno que tarda en arrancar),
+  un Ctrl-C y otra señal detrás (otro Ctrl-C, o el SIGHUP o SIGTERM del
+  shell) los dejaba vivos a todos, 15 de 15. Con un solo server no pasaba:
+  ahí sí actuaba `3993c47`.
+
+Por qué pasaba: al salir, `close_all()` espera a los hilos que cierran cada
+server. El Ctrl-C corta esa espera, no el cierre; los hilos son `daemon`, el
+intérprete los para a medio cerrar (en la gracia del EOF, antes de su
+SIGTERM) y el server, que corre en su propia sesión, se queda sin dueño. El
+arreglo de `3993c47` no lo veía porque el Ctrl-C solo llega al hilo principal.
+
+**[ARREGLADO]** `f3a05c2`. Al salir, detrás del cierre educado, corre un
+último recurso (`bridge.kill_leftovers()`): SIGKILL, sin esperar, al grupo de
+cada server lanzado que siga vivo o reteniendo sus tuberías. Medido después
+con el arnés del escéptico y a ritmo de teclado: **0 servers vivos en 36
+salidas cortadas**. Por tubería y por una terminal de verdad; con un segundo
+Ctrl-C suelto y con la tecla mantenida; con un server sordo al EOF y con uno
+que ignora SIGTERM; con uno, dos y tres servers; en el arranque con otro
+Ctrl-C, con SIGHUP y con SIGTERM; y con el cierre en serie forzado.
+
+Lo que cambia para ti y lo que no:
+
+- **Sin cortar la salida, nada cambia.** El cierre sigue siendo el educado
+  (1.07 s con un server sordo al EOF, 3.0 a 3.1 s con uno que ignora
+  SIGTERM) y un server lento termina su limpieza solo. Hay un test que lo
+  vigila.
+- **Si cortas la salida con Ctrl-C, el remate no espera a nadie.** También
+  mata al server bien hecho pero lento que estaba a media limpieza tras el
+  EOF; antes de este cambio la terminaba solo. Es el mismo criterio de
+  `3993c47`: quien corta se va, pero no deja huérfanos.
+- **El Ctrl-C sigue siendo la válvula de la salida** (§9, inciso a): corta
+  el paso en curso. Si el paso era el vaciado de la memoria, la extracción
+  del último turno se sigue perdiendo, como antes.
+- **La traza sigue saliendo.** Al cortar verás `Exception ignored in atexit
+  callback` con un `KeyboardInterrupt`. Es cosmética.
+
+Límite que queda, medido: el remate es código Python y otro Ctrl-C puede
+cortarlo a él. A ritmo de teclado no pasa (las señales llegan cada 33 ms o
+más y el remate tarda microsegundos). Con ráfagas de laboratorio sí:
+llamándolo una sola vez, como hacía el prototipo de la revisión, el server
+quedaba vivo en 7 de 45 salidas bajo ráfagas de 1000 a 8000 SIGINT por
+segundo. Por eso va dos veces (pegado al corte y otra vez detrás). Con las
+dos: 0 de 80 a 300, 1000, 3000 y 20000 por segundo, y 3 de 55 a 8000. Ningún
+teclado llega a eso; un script que mande señales en bucle, sí.
+
+### 12.2 La tecla mantenida y el apagado del listener (bajo)
+
+En el listener (el servicio, o `crotolamo listen` en una terminal), cada
+señal que llega con el apagado ya en marcha volvía a correr el apagado
+entero, anidado dentro del anterior: otro "Crotolamo apagado, patrón.", otro
+SIGTERM a los servers MCP, otro vaciado de la memoria, otra espera. Medido
+con dos servers que ignoran SIGTERM y un Ctrl-C cada cierto tiempo hasta que
+el proceso sale:
+
+| Un Ctrl-C cada | Antes | Después (`41f0e39`) |
+|---|---|---|
+| 33 ms (teclado) | sale a los 2.0 s; "apagado" 61 veces | 2.0 s; una vez |
+| 14 ms o menos | sale con los dos servers **vivos** | 2.0 s; servers muertos; una vez |
+| 33 ms y una extracción de memoria lenta pendiente | 8.2 s; 250 veces; los dos servers **vivos** | 2.0 s; servers muertos; una vez |
+
+Lo de los servers vivos era por la pila: con unas 140 señales anidadas el
+remate lanzaba `RecursionError`, que el apagado se tragaba, y el proceso
+salía sin matar a nadie. Pedía un server que ignore SIGTERM y además una
+ráfaga más rápida que un teclado, o mantener la tecla 8 a 10 s con una
+extracción lenta pendiente: por eso es bajo. Lo corriente era lo otro: el
+mensaje repetido y, con una extracción pendiente, el listener que no salía
+mientras tuvieras la tecla pulsada.
+
+**[ARREGLADO]** `41f0e39`: el apagado corre una vez y la señal repetida no
+hace nada. No se pierde ninguna válvula: repetir la señal nunca aceleró la
+salida (la alargaba) y todos los pasos del apagado tienen tope.
+
+### 12.3 Solo tests: cuatro confirmados (bajos)
+
+Ninguno toca el producto. **[ARREGLADO]** `8d7296b` el primero y `0d68638`
+los otros tres.
+
+- **Un tercer hijo de test con la carrera que `3993c47` cerró en dos.** El
+  de `test_el_listener_no_deja_playerctl_huerfano[senal]` esperaba la señal
+  en una sola llamada bloqueante. Forzándola, el test falla con el listener
+  bien (agota sus 20 s y el hijo sale solo a los 60). Sola no se vio
+  dispararse: 0 de 14869 corridas, frente a 2 de 18207 del hermano que
+  motivó `3993c47`. Era un rojo espurio posible, no un fallo del listener.
+- **Media condición de `3993c47` sin test.** Su arreglo manda SIGKILL si el
+  hijo directo sigue vivo *o* si alguien retiene las tuberías. Los tests
+  solo ejercían la primera mitad: quitando la segunda, la suite entera
+  seguía verde (3863 pasan) y el nieto de un wrapper (`sh -c`, `npx`, `uvx`)
+  quedaba huérfano. Hay test nuevo para esa mitad.
+- **El test "sin audio en la máquina" probaba otro error.** Simulaba
+  `OSError` (falta la librería), no el `PortAudioError` del runner de
+  GitHub, que es el caso que el propio test nombra y no hereda de `OSError`.
+  Ahora prueba las tres formas: sin librería, sin servidor de audio y sin
+  la extra de voz.
+- **Rutas con espacio.** Con el repo clonado en una carpeta con un espacio
+  fallaban 7 tests por cómo armaban una línea de `sh -c`. Corregido en los
+  tres archivos. Ojo: no hace a la suite a prueba de espacios en general;
+  con el espacio en `TMPDIR` o en la ruta del venv siguen fallando otros
+  tests (antes de este cambio eran 17 en cada caso), por otras causas que
+  no se tocaron.
+
+Y uno que el escéptico refutó como defecto pero se aplicó por higiene: el
+último test que llegaba al `sounddevice` de verdad lleva ahora un doble
+(`0d68638`). No abría nada, y la §8 ya lo decía; pero en una máquina con
+audio inicializaba PortAudio, y tu regla es que los tests no toquen el
+hardware. Comprobado con la suite entera bajo `strace`: ningún proceso abre
+ya el `sounddevice` instalado (antes, uno).
+
+### 12.4 Refutados
+
+- **El cierre en serie de respaldo como hallazgo aparte.** Es el mismo
+  suceso de la §12.1 por otra rama del código, a la que solo se llega
+  forzándola en los intérpretes probados. No pedía arreglo propio: lo cubre
+  el mismo cambio, y tiene su test.
+- **SIGQUIT (Ctrl-\\) y SIGKILL dejan vivos a los servers.** Cierto, y no es
+  un defecto: son las dos formas de matar un proceso sin dejarle hacer nada.
+  Atender SIGQUIT cambiaría lo que hace Ctrl-\\ y un guardián externo sería
+  una pieza nueva. No se hizo; si lo quieres, es una decisión tuya, como las
+  de la §7. Como servicio, a los servers los limpia el cgroup de systemd.
+- **El test que importaba el `sounddevice` de verdad.** Ya constaba en la §8
+  como hecho conocido e inocuo. Se le puso el doble igualmente (§12.3).
+
+### 12.5 La voz (`22e52d2` y `b81e1c2`): sin hallazgos
+
+El revisor comparó lo que se le pide decir a Piper entre el árbol anterior,
+cada commit y la punta, en 588000 caminos (84000 textos por 7 formas de
+trocear el streaming) y otros 78400 con otra semilla: `22e52d2` solo deja de
+decir marcadores de lista, nunca una palabra, y no dice nada que su padre no
+dijera; `b81e1c2` solo parte piezas, con las mismas palabras en el mismo
+orden. El reinicio del VAD del barge-in ocurre donde y cuando dice, nunca en
+escucha. De 21 mutaciones del código de voz, la suite caza 18; las 3 que
+sobreviven no cambian nada que se pueda observar.
+
+Cuatro cosas que vio y que no son hallazgos (son anteriores a esos commits o
+son el diseño elegido), para que las conozcas:
+
+1. El límite del "1." de la §7.1 es más ancho que su ejemplo: también se
+   pierde un "1." que abre una línea a media respuesta. "Correos sin leer:
+   / 1. ¿Lo abro?" suena "Correos sin leer: ¿Lo abro?"; una cuenta atrás "3.
+   Tres / 2. Dos / 1. Uno" dice el 3 y el 2 pero no el 1.
+2. Si una tool pide confirmación a mitad de una lista numerada, lo que
+   sigue pierde la memoria de lista y dice sus números. Disparador raro.
+3. Las viñetas con `* ` cortan frase por elemento y las de `- ` no.
+4. Con `--barge-in`, la racha de voz no se limpia al acabar un turno: voz
+   justo al final de una respuesta más voz nada más empezar la siguiente
+   puede cortar esa respuesta con audio viejo en el arranque. Demostrado
+   solo con dobles; no se midió cada cuánto pasa con audio real.
+
+Ninguna se tocó. La 1 y la 4 son las que se oirían; si alguna te molesta al
+probar, dilo y entra como las demás decisiones de la §7.
+
+### 12.6 Dónde se paró esta vez
+
+Una ronda de revisión y una de arreglos. A estos arreglos les falta lo
+mismo que la §11.4 echaba en falta en los de noviembre: que los revise
+alguien que no los escribió. Esa revisión está en marcha al escribir esto,
+con una sola ronda de reparación prevista; su resultado se añade al final de
+esta sección cuando acabe. Queda sin hacer, a sabiendas:
+
+- **El resto de las ráfagas** de la §12.1 (3 de 55 a 8000 señales por
+  segundo). Cerrarlo del todo pide otro diseño; no lo justifica ningún uso
+  real.
+- **Las observaciones de voz** de la §12.5 y la defensa ante SIGQUIT de la
+  §12.4: son tuyas.
+- **Python 3.11** no se corrió aquí con la extra de voz: lo cubrió el CI
+  de GitHub (run 61, verde).
+- **Tu laptop.** La lista de la §8 sigue entera y es la que manda. De esta
+  ronda, lo único que se puede comprobar a mano pide tener `[mcp]` activo
+  con un server que no salga al cerrarle stdin: abre el shell, escribe
+  `salir` y deja pulsado Ctrl-C; después, `pgrep -af` con el comando de ese
+  server no debe encontrar nada.
