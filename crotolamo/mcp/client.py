@@ -206,6 +206,11 @@ class StdioMCPClient:
         self._reader: threading.Thread | None = None
         self._stderr_thread: threading.Thread | None = None
         self._stderr_tail: collections.deque[str] = collections.deque(maxlen=_STDERR_TAIL_LINES)
+        # Hilos de tubería con su bucle en marcha: lo apunta el propio hilo
+        # (_pipe_body), así que ninguna señal lo deja a medias. Y el proceso que
+        # los lanzó: en un hijo de fork esos hilos no existen. Ver _pipe_alive.
+        self._pipe_running: set[threading.Thread] = set()
+        self._pipe_owner_pid: int | None = None
         self._write_lock = threading.Lock()
         self._pending_lock = threading.Lock()
         self._pending: dict[int, _Pending] = {}
@@ -280,12 +285,15 @@ class StdioMCPClient:
         assert self._proc.stdin is not None
         os.set_blocking(self._proc.stdin.fileno(), False)
 
+        self._pipe_owner_pid = os.getpid()
         self._reader = threading.Thread(
-            target=self._read_loop, name=f"mcp-{self.name}-stdout", daemon=True,
+            target=self._pipe_body, args=(self._read_loop,),
+            name=f"mcp-{self.name}-stdout", daemon=True,
         )
         self._reader.start()
         self._stderr_thread = threading.Thread(
-            target=self._drain_stderr, name=f"mcp-{self.name}-stderr", daemon=True,
+            target=self._pipe_body, args=(self._drain_stderr,),
+            name=f"mcp-{self.name}-stderr", daemon=True,
         )
         self._stderr_thread.start()
         # Solo el ejecutable: el argv completo puede llevar un token expandido
@@ -308,6 +316,40 @@ class StdioMCPClient:
             except (ProcessLookupError, OSError):
                 pass
 
+    def _pipe_body(self, body: Callable[[], None]) -> None:
+        """Lo que corre cada hilo de tubería: su bucle, apuntado en
+        _pipe_running mientras dura (ver _pipe_alive)."""
+        me = threading.current_thread()
+        self._pipe_running.add(me)
+        try:
+            body()
+        finally:
+            self._pipe_running.discard(me)
+
+    def _pipe_alive(self, thread: threading.Thread) -> bool:
+        """is_alive() que no se cree el "ya terminó" falso de CPython 3.11 y 3.12.
+
+        Ahí, la excepción de un manejador de señal (el KeyboardInterrupt de un
+        Ctrl-C, el SystemExit del SIGTERM/SIGHUP del shell) que corta un
+        Thread.join() -o el propio is_alive()- deja al hilo marcado como
+        terminado aunque siga corriendo: la rama `except:` de
+        Thread._wait_for_tstate_lock suelta su candado si lock.locked(), y eso
+        también es verdad con el hilo vivo. Con close() en el hilo principal y
+        un nieto que retiene UNA sola tubería (un wrapper que redirige stderr),
+        el corte en la gracia del SIGTERM (el hilo principal está en
+        lector.join()) dejaba al cierre sin ningún hilo vivo a la vista: no
+        salía el SIGKILL de close() ni el de kill_if_survives(), y el nieto
+        sobrevivía a Crotolamo. Lo que el hilo apunta él mismo no lo toca
+        ninguna señal. En 3.13 y posteriores no cambia nada: el bucle solo
+        corre con is_alive() en True.
+
+        La marca solo vale en el proceso que lanzó los hilos: en un hijo de
+        fork no existen, pero el conjunto viaja con la memoria, y sin mirar el
+        pid su atexit heredado remataría a los servers del padre."""
+        if thread.is_alive():
+            return True
+        return thread in self._pipe_running and os.getpid() == self._pipe_owner_pid
+
     def _pipe_threads(self) -> list[threading.Thread]:
         """Hilos lector y drenador que hay que ver terminar (no el actual: un
         close() desde el propio hilo lector no puede esperarse a sí mismo).
@@ -317,10 +359,11 @@ class StdioMCPClient:
         reventaba sin cerrar las tuberías y el error tumbaba el registro de
         TODOS los servers en bridge._launch. Uno que ya terminó no hay que
         esperarlo. is_alive() y no `ident`: este se pone antes de que el hilo
-        cuente como arrancado, y en ese hueco join() también lanza."""
+        cuente como arrancado, y en ese hueco join() también lanza. "Vivo" es
+        lo que dice _pipe_alive, que no se fía de un is_alive() cortado."""
         return [
             t for t in (self._reader, self._stderr_thread)
-            if t is not None and t.is_alive() and t is not threading.current_thread()
+            if t is not None and self._pipe_alive(t) and t is not threading.current_thread()
         ]
 
     def _wait_exit(self, proc: subprocess.Popen[bytes], timeout: float) -> bool:
@@ -338,11 +381,11 @@ class StdioMCPClient:
             return False
         for thread in self._pipe_threads():
             thread.join(max(0.0, deadline - time.monotonic()))
-        return not any(t.is_alive() for t in self._pipe_threads())
+        return not any(self._pipe_alive(t) for t in self._pipe_threads())
 
     def _stop_process(self, proc: subprocess.Popen[bytes], sig: int, timeout: float) -> bool:
         """Manda `sig` al grupo si hace falta y espera (ver _wait_exit). True si terminó."""
-        if proc.poll() is None or any(t.is_alive() for t in self._pipe_threads()):
+        if proc.poll() is None or any(self._pipe_alive(t) for t in self._pipe_threads()):
             self._signal_group(proc, sig)
         return self._wait_exit(proc, timeout)
 
@@ -383,14 +426,14 @@ class StdioMCPClient:
             # El server (colgado: por eso se le retiraba) sobrevivía a Crotolamo sin
             # que hubiera salido ni el SIGTERM. Quien corta se va: SIGKILL al grupo,
             # sin esperar, con el mismo criterio que _stop_process.
-            if proc.poll() is None or any(t.is_alive() for t in self._pipe_threads()):
+            if proc.poll() is None or any(self._pipe_alive(t) for t in self._pipe_threads()):
                 self._signal_group(proc, signal.SIGKILL)
             raise
         self._close_finished = True
         if not stdin_closed:
             self._close_stdin(_EOF_GRACE_S)
         for thread, pipe in ((self._reader, proc.stdout), (self._stderr_thread, proc.stderr)):
-            if pipe is None or (thread is not None and thread.is_alive()):
+            if pipe is None or (thread is not None and self._pipe_alive(thread)):
                 # Alguien retiene el otro extremo (un nieto inmortal): el hilo
                 # daemon muere con el proceso; cerrar aquí se colgaría.
                 continue

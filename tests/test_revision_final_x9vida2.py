@@ -218,6 +218,171 @@ def test_un_close_cortado_no_deja_vivo_al_server_que_solto_sus_tuberias(tmp_path
         _recoger(client)
 
 
+def _terco_con_stderr_aparte(tmp_path: Path) -> tuple[list[str], dict[str, str], Path]:
+    """El terco, con su stderr a /dev/null: el nieto retiene SOLO stdout. La tubería de
+    stderr la tiene nada más el wrapper `sh`, y se cierra cuando este muere."""
+    comando, env, pidfile = _terco(tmp_path)
+    comando[2] = comando[2].removesuffix("; true") + " 2>/dev/null; true"
+    return comando, env, pidfile
+
+
+@pytest.mark.parametrize("corte", [KeyboardInterrupt, SystemExit])
+def test_un_close_cortado_no_se_fia_de_un_is_alive_que_miente(tmp_path, monkeypatch, corte):
+    """CPython 3.11 y 3.12: la excepción de un manejador de señal que corta un
+    Thread.join() deja al hilo marcado como terminado aunque siga corriendo. Aquí esa
+    mentira se pone a mano, para que el test valga en cualquier versión: el nieto
+    retiene solo stdout, el wrapper ya murió con el SIGTERM y is_alive() del lector
+    dice False. Con fiarse de is_alive(), close() no veía a nadie y se iba sin el
+    SIGKILL: el nieto sobrevivía."""
+    comando, env, pidfile = _terco_con_stderr_aparte(tmp_path)
+    client = StdioMCPClient("terco", comando, env)
+    client.start()
+    proc, lector, drenador = client._proc, client._reader, client._stderr_thread
+    assert proc is not None and lector is not None and drenador is not None
+    esperas: list[float] = []
+
+    def espera(p, timeout):
+        esperas.append(timeout)
+        if len(esperas) == 1:
+            return False                 # la gracia del EOF se agota: el terco lo ignora
+        # Segunda espera: dentro de _stop_process(SIGTERM), con la señal ya mandada.
+        assert _esperar(lambda: p.poll() is not None), "el wrapper no murió con el SIGTERM"
+        assert _esperar(lambda: not drenador.is_alive()), "stderr tenía que ser solo del wrapper"
+        assert _vivo(pid) and lector.is_alive(), "el nieto tenía que seguir vivo, con stdout"
+        monkeypatch.setattr(lector, "is_alive", lambda: False)   # lo que deja el join cortado
+        raise corte()
+
+    pid = None
+    try:
+        client.initialize(timeout=10)
+        pid = int(pidfile.read_text())
+        monkeypatch.setattr(client, "_wait_exit", espera)
+        with pytest.raises(corte):
+            client.close()
+        assert len(esperas) == 2
+        assert _esperar(lambda: not _vivo(pid), 3.0), "el nieto quedó huérfano"
+    finally:
+        if pid is None and pidfile.exists():
+            pid = int(pidfile.read_text())
+        if pid is not None and _vivo(pid):
+            os.kill(pid, signal.SIGKILL)
+        _recoger(client)
+
+
+def test_el_remate_no_se_fia_de_un_is_alive_que_miente(tmp_path, monkeypatch):
+    """La misma mentira, vista por kill_if_survives() (el remate de la salida y el de
+    kill_survivors): si el corte cayó en SU espera, o el programa siguió tras el corte,
+    el `except` de close() no está para mandar el SIGKILL. Con fiarse de is_alive() en
+    _wait_exit, el remate daba al nieto por terminado y no lo mataba."""
+    comando, env, pidfile = _terco_con_stderr_aparte(tmp_path)
+    client = StdioMCPClient("terco", comando, env)
+    client.start()
+    proc, lector, drenador = client._proc, client._reader, client._stderr_thread
+    assert proc is not None and lector is not None and drenador is not None
+    pid = None
+    try:
+        client.initialize(timeout=10)
+        pid = int(pidfile.read_text())
+        client.terminate_now()                       # EOF y SIGTERM: muere el wrapper, no el nieto
+        assert _esperar(lambda: proc.poll() is not None), "el wrapper no murió con el SIGTERM"
+        assert _esperar(lambda: not drenador.is_alive()), "stderr tenía que ser solo del wrapper"
+        assert _vivo(pid) and lector.is_alive(), "el nieto tenía que seguir vivo, con stdout"
+        monkeypatch.setattr(lector, "is_alive", lambda: False)   # lo que deja el join cortado
+        assert client.kill_if_survives(time.monotonic()), "el remate dio al nieto por terminado"
+        assert _esperar(lambda: not _vivo(pid), 3.0), "el nieto quedó huérfano"
+    finally:
+        if pid is None and pidfile.exists():
+            pid = int(pidfile.read_text())
+        if pid is not None and _vivo(pid):
+            os.kill(pid, signal.SIGKILL)
+        _recoger(client)
+
+
+@pytest.mark.parametrize("senal, corte", [(signal.SIGINT, KeyboardInterrupt),
+                                          (signal.SIGTERM, SystemExit)])
+def test_la_senal_de_verdad_en_el_join_del_lector_no_deja_vivo_al_nieto(tmp_path, senal, corte):
+    """Lo mismo con la señal de verdad y sin tocar nada del cliente: el corte cae DENTRO
+    de lector.join(). En CPython 3.11 y 3.12 eso deja al lector marcado como terminado
+    aunque siga leyendo, y ni close() ni kill_if_survives() (el remate de la salida)
+    veían ya al nieto. En 3.13 y posteriores pasaba también sin el arreglo: ahí vigila
+    el test de arriba. La señal sale cuando se VE al hilo principal dentro del join, no
+    a un tiempo fijo."""
+    comando, env, pidfile = _terco_con_stderr_aparte(tmp_path)
+    client = StdioMCPClient("terco", comando, env)
+    client.start()
+    proc = client._proc
+    assert proc is not None
+    armado = threading.Event()
+    principal = threading.get_ident()
+
+    def manejador(signum: int, _frame: Any) -> None:
+        if armado.is_set():                          # una vez, y solo durante el close()
+            armado.clear()
+            raise corte()
+
+    def en_el_join() -> bool:
+        marco = sys._current_frames().get(principal)
+        nombres = set()
+        while marco is not None:
+            nombres.add(marco.f_code.co_name)
+            marco = marco.f_back
+        return {"_wait_exit", "join"} <= nombres
+
+    def senal_en_el_join() -> None:
+        # close() solo llega a un join en la gracia del SIGTERM: en la del EOF el
+        # wrapper sigue vivo y _wait_exit vuelve sin esperar a ningún hilo.
+        # Si el test ya se desarmó (una señal ajena se consumió como si fuera el corte),
+        # no hay nada que esperar: sin esto el ayudante sondeaba 20 s y pytest no salía.
+        if _esperar(lambda: en_el_join() or not armado.is_set(), 20.0):
+            time.sleep(0.05)                         # ya dentro de la espera del candado
+            if armado.is_set():
+                signal.pthread_kill(principal, senal)
+
+    pid = None
+    previo = signal.signal(senal, manejador)
+    hilo = threading.Thread(target=senal_en_el_join, daemon=True)
+    try:
+        client.initialize(timeout=10)
+        pid = int(pidfile.read_text())
+        armado.set()
+        hilo.start()
+        with pytest.raises(corte) as cortado:
+            client.close()
+        assert any(marco.name == "join" for marco in cortado.traceback), "el corte no cayó en el join"
+        assert proc.poll() is not None, "el wrapper tenía que haber muerto ya"
+        assert _esperar(lambda: not _vivo(pid), 3.0), "el nieto quedó huérfano"
+    finally:
+        armado.clear()
+        if hilo.ident is not None:                   # si llegó a arrancar
+            hilo.join(25)
+        signal.signal(senal, previo)
+        if pid is None and pidfile.exists():
+            pid = int(pidfile.read_text())
+        if pid is not None and _vivo(pid):
+            os.kill(pid, signal.SIGKILL)
+        _recoger(client)
+
+
+def test_las_marcas_de_los_hilos_no_valen_en_un_hijo_de_fork(monkeypatch):
+    """En un hijo de fork los hilos del padre no existen (is_alive() da False), pero el
+    conjunto donde se apuntaron viaja con la memoria. Sin mirar el pid, el atexit
+    heredado del hijo los vería "vivos" y remataría a los servers DEL PADRE."""
+    client = StdioMCPClient("fake", [sys.executable, str(FAKE)])
+    client.start()
+    try:
+        client.initialize(timeout=10)
+        lector = client._reader
+        assert lector is not None and client._pipe_alive(lector)
+        aqui = os.getpid()
+        with monkeypatch.context() as parche:
+            parche.setattr(lector, "is_alive", lambda: False)    # lo que ve el hijo
+            assert client._pipe_alive(lector), "en el proceso que lo lanzó manda la marca"
+            parche.setattr(os, "getpid", lambda: aqui + 1)
+            assert not client._pipe_alive(lector), "en otro proceso la marca no vale"
+    finally:
+        client.close()
+
+
 def test_el_sigterm_del_shell_a_medio_retiro_no_deja_vivo_al_server(tmp_path):
     """El caso entero, con la señal de verdad: el shell (hilo principal) retira un
     server colgado tras su segundo timeout y, en la gracia del EOF, llega el
