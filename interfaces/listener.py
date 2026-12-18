@@ -12,6 +12,7 @@ from __future__ import annotations
 import json
 import os
 import queue
+import select
 import signal
 import sys
 import threading
@@ -386,8 +387,22 @@ _APAGANDO = False
 def _graceful_exit(signum, _frame) -> None:
     """El apagado por señal, UNA vez (ver _apagar): la señal repetida no hace nada.
 
-    No se pierde ninguna válvula: repetir la señal nunca aceleró la salida (la
-    alargaba), y todos los pasos de _apagar están acotados."""
+    Antes cada señal repetida se anidaba y repetía el apagado entero. A ritmo de
+    teclado eso no acortaba la salida (2,0 s igual; con una extracción de
+    memoria pendiente la alargaba), y la ráfaga que sí la acortaba lo hacía
+    rompiendo el apagado, con los servers MCP vivos. Lo que la guarda quita, a
+    sabiendas, son dos atajos que la señal repetida daba sin querer (medidos):
+
+    - Con el D-Bus colgado saltaba la música de los reproductores que faltaban
+      (con cuatro, 8 s -> 1,5 s). Ahora se intentan todos: 8 s con señales de
+      `kill`; menos con Ctrl-C tecleados, que matan además al playerctl colgado
+      de ese momento (comparte el grupo de primer plano).
+    - Con la salida atascada desatascaba el aviso (ver _avisar_apagado, que por
+      eso ya no espera a la salida).
+
+    Queda un caso sin plazo, medido: un WARNING que el logging escriba durante
+    el apagado (un reproductor que rechaza su volumen) con la salida de errores
+    atascada. Antes lo sacaba otra señal más; ahora, soltar la salida."""
     global _APAGANDO
     if _APAGANDO:
         return
@@ -428,10 +443,7 @@ def _apagar(signum, _frame) -> None:
     música: por eso, como servicio, la gracia se recorta con _SHUTDOWN_KILL_BY_S.
     """
     started = _monotonic()
-    try:
-        print("Crotolamo apagado, patrón.", flush=True)
-    except Exception:  # noqa: BLE001
-        pass
+    _avisar_apagado()
     # El seguidor de playerctl PRIMERO (no espera a nadie): con systemctl stop
     # muere a la vez que nosotros, y el monitor tiene que saberse parado antes
     # de que reponer la música (hasta segundos con D-Bus colgado) lo haga pasar
@@ -448,6 +460,39 @@ def _apagar(signum, _frame) -> None:
     _kill_mcp_survivors_best_effort(started + _SHUTDOWN_KILL_BY_S if in_service else None)
     _final_idle_best_effort()
     os._exit(0)
+
+
+# Lo que el aviso del apagado espera a que la salida admita escritura (una
+# terminal con texto por pintar se pone al día en milisegundos). Ver _avisar_apagado.
+_AVISO_ESPERA_S = 0.25
+
+
+def _avisar_apagado() -> None:
+    """El "apagado" en pantalla, solo si la salida lo admite pronto. Nunca propaga.
+
+    print() no tiene plazo. Con la terminal parada (Ctrl-S) o la tubería de
+    stdout llena (un lector que no lee), el manejador se quedaba en ese write(),
+    lo PRIMERO del apagado: ni SIGTERM a los servers MCP, ni la música, ni el
+    idle. Mientras la señal repetida reiniciaba el apagado, la siguiente lo
+    desatascaba sin querer (su print anidado lanzaba "reentrant call" y ese
+    nivel seguía hasta el os._exit); con el apagado de una sola vez solo quedaba
+    el SIGKILL, que deja vivos a los servers. El aviso es lo único prescindible:
+    si en _AVISO_ESPERA_S la salida no admite escritura, se pierde.
+
+    Límite: mira el descriptor, no el búfer de Python. Con stdout a una tubería
+    (búfer por bloques) y texto de otros hilos aún sin vaciar, el flush puede
+    escribir más de lo que cabe."""
+    try:
+        try:
+            listo = bool(select.select([], [sys.stdout.fileno()], [], _AVISO_ESPERA_S)[1])
+        except (AttributeError, OSError, ValueError):
+            # Sin descriptor (stdout cerrado, un doble de test): no hay write()
+            # del kernel en el que quedarse.
+            listo = True
+        if listo:
+            print("Crotolamo apagado, patrón.", flush=True)
+    except Exception:  # noqa: BLE001 — nunca propagar desde aquí
+        pass
 
 
 def _flush_memoria_best_effort(timeout_s: float = 2.0) -> None:

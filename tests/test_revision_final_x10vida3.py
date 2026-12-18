@@ -27,6 +27,7 @@ import signal
 import subprocess
 import sys
 import threading
+import time
 from pathlib import Path
 from typing import Any, Callable
 
@@ -518,3 +519,69 @@ def test_tras_un_apagado_que_no_salio_el_manejador_vuelve_a_valer(tmp_path, monk
         with pytest.raises(_Salida):
             listener._graceful_exit(signal.SIGTERM, None)
     assert len(veces) == 2
+
+
+def test_el_aviso_del_apagado_no_espera_a_una_salida_atascada(tmp_path, monkeypatch):
+    """Con la terminal parada (Ctrl-S) o la tubería de stdout llena, el print del
+    aviso se quedaba en write() sin plazo, y es lo primero del apagado: ni SIGTERM a
+    los servers MCP ni idle. Mientras la señal repetida reiniciaba el apagado, la
+    siguiente lo desatascaba (su print anidado lanzaba "reentrant call" y ese nivel
+    seguía); con el apagado de una sola vez solo quedaba el SIGKILL. Sin señales: una
+    tubería llena de verdad hace de stdout, y el manejador corre en un hilo para que
+    el test tenga plazo (si se atasca, se le suelta la tubería y el test falla)."""
+    _parchear_salida(monkeypatch, tmp_path / "hud_state.json")
+    pasos: list[str] = []
+    vencido = threading.Event()
+
+    def sigterm() -> None:
+        if vencido.is_set():  # el test ya acabó: este hilo no debe llegar al os._exit real
+            raise _Salida(99)
+        pasos.append("sigterm")
+
+    monkeypatch.setattr(listener, "_terminate_media_follower_best_effort", lambda: None)
+    monkeypatch.setattr(listener, "_terminate_mcp_best_effort", sigterm)
+    monkeypatch.setattr(listener, "_flush_memoria_best_effort", lambda *a, **k: None)
+    monkeypatch.setattr(listener, "_kill_mcp_survivors_best_effort", lambda deadline=None: None)
+    lectura, escritura = os.pipe()
+    os.set_blocking(escritura, False)
+    for trozo in (b"x" * 4096, b"x"):
+        try:
+            while True:
+                os.write(escritura, trozo)
+        except BlockingIOError:
+            pass
+    os.set_blocking(escritura, True)
+    salida = os.fdopen(escritura, "w", encoding="utf-8")  # como sys.stdout a una tubería
+    monkeypatch.setattr(sys, "stdout", salida)
+    fin: list[str] = []
+
+    def apagar() -> None:
+        try:
+            listener._graceful_exit(signal.SIGTERM, None)
+        except _Salida:
+            fin.append("salió")
+
+    hilo = threading.Thread(target=apagar, daemon=True)
+    hilo.start()
+    hilo.join(5)
+    atascado = hilo.is_alive()
+    try:
+        # Soltar la tubería pase lo que pase: un aviso atascado en write() sale ahora.
+        os.set_blocking(lectura, False)
+        plazo = time.monotonic() + 10
+        while hilo.is_alive() and time.monotonic() < plazo:
+            try:
+                os.read(lectura, 65536)
+            except BlockingIOError:
+                time.sleep(0.01)
+        hilo.join(5)
+    finally:
+        vencido.set()
+        os.close(lectura)
+        try:
+            salida.close()
+        except OSError:
+            pass
+    assert not atascado, "el aviso del apagado se quedó esperando a la salida"
+    assert fin == ["salió"]
+    assert pasos == ["sigterm"]
