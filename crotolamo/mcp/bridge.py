@@ -47,6 +47,7 @@ import re
 import signal
 import threading
 import time
+import weakref
 from concurrent.futures import Future
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -498,6 +499,17 @@ _CLOSING_WAIT_S = 10.0
 # _STARTING, de donde su handshake (que el SIGTERM hace fallar) los saca al
 # momento, y la gracia cuenta desde la señal, no desde que se le llama.
 _TERMINATED: dict[StdioMCPClient, float] = {}
+# Todo cliente lanzado, mientras alguien lo referencie (su hilo lector, mientras
+# el server retenga las tuberías; el hilo que lo está cerrando; _STATE,
+# _STARTING...). Para el último recurso de la salida (kill_leftovers), que no
+# puede depender de en qué conjunto estaba el cliente cuando se cortó la espera
+# de su cierre: un Ctrl-C en el arranque deja clientes con el close() en marcha
+# en un hilo daemon y ya fuera de _STARTING (su hilo de handshake, al que ese
+# close() despierta, los saca con _abandon).
+_LANZADOS: weakref.WeakSet[StdioMCPClient] = weakref.WeakSet()
+# Pasadas del remate: cada una dura microsegundos y una tecla mantenida son
+# ~30 SIGINT por segundo; con esto no hay racha de Ctrl-C que lo deje a medias.
+_REMATE_INTENTOS = 50
 _MARCA_ENV = "CROTOLAMO_MCP_LANZAMIENTO"
 _LANZAMIENTOS = itertools.count(1)
 _ATEXIT_REGISTERED = False
@@ -828,6 +840,7 @@ def _launch(server: MCPServerConfig) -> tuple[StdioMCPClient, float] | None:
     with _STATE_LOCK:
         _STARTING.add(client)
         _SPAWNING.add(client)
+        _LANZADOS.add(client)
     # startup_timeout_s es un PRESUPUESTO para handshake + tools/list juntos.
     deadline = time.monotonic() + server.startup_timeout_s
     try:
@@ -973,7 +986,12 @@ def _connect(
 def _ensure_atexit() -> None:
     global _ATEXIT_REGISTERED
     if not _ATEXIT_REGISTERED:
-        atexit.register(close_all)
+        # atexit corre al revés: el cierre primero y kill_leftovers DESPUÉS, en su
+        # propia llamada. El remate va DOS veces (también en el finally del
+        # cierre) porque ninguna es segura sola: un Ctrl-C pendiente justo al
+        # entrar corta una función antes de su primer try. Ver _cerrar_al_salir.
+        atexit.register(kill_leftovers)
+        atexit.register(_cerrar_al_salir)
         _ATEXIT_REGISTERED = True
 
 
@@ -1102,6 +1120,56 @@ def close_all() -> None:
         # a medio cierre, antes del SIGTERM: el server quedaba huérfano.
         with _CLOSING_DONE:
             _CLOSING_DONE.wait_for(lambda: _CLOSING.isdisjoint(closing), _CLOSING_WAIT_S)
+
+
+def _cerrar_al_salir() -> None:
+    """Lo que corre en atexit: el cierre educado y, pase lo que pase, el remate.
+
+    El remate va aquí, pegado al corte, y otra vez en su propia llamada de atexit
+    (ver _ensure_atexit). Aquí, porque entre un Ctrl-C que corta close_all() y la
+    siguiente llamada de atexit el intérprete escribe la traza del corte, y otro
+    Ctrl-C en ese rato cortaba esa llamada al entrar: medido con ráfagas de
+    1000 a 8000 SIGINT por segundo, el server quedaba vivo en 7 de 45 salidas.
+    Y aparte, porque un Ctrl-C en el arranque puede cortar ESTA al entrar."""
+    try:
+        close_all()
+    finally:
+        kill_leftovers()
+
+
+def kill_leftovers() -> None:
+    """Último recurso de la salida normal (atexit, DESPUÉS de close_all): SIGKILL,
+    sin esperar, al grupo de cada server lanzado que siga vivo o reteniendo sus
+    tuberías. Con todo cerrado no hace nada (microsegundos).
+
+    close_all() espera a sus hilos de cierre, y esa espera la corta un Ctrl-C
+    (KeyboardInterrupt en hilo.join(); atexit lo avisa y sigue). Los hilos son
+    daemon: el intérprete los para a medio close(), en la gracia del EOF y antes
+    de su SIGTERM, y el server (en su propia sesión) sobrevivía a Crotolamo. No
+    hacía falta un segundo Ctrl-C a propósito: basta la autorrepetición de la
+    tecla mantenida. El `except BaseException` de close() no lo ve, porque el
+    Ctrl-C solo llega al hilo principal. Lo mismo con el Ctrl-C del arranque y
+    otra señal detrás: ahí close_all() ni se corta, ya no ve a nadie.
+
+    Quien corta se va, como en close(): se mata sin más, también al server
+    lento pero bien hecho que estaba a media limpieza tras el EOF. Solo pasa si
+    el patrón cortó la salida; sin corte, close_all() ya esperó a todos.
+    Nunca lanza, y un Ctrl-C que caiga dentro no lo deja a medias: se repite."""
+    for _ in range(_REMATE_INTENTOS):
+        try:
+            ahora = time.monotonic()
+            # list(): la foto del WeakSet, sin el candado (quien lo tuviera pudo
+            # quedar cortado con él tomado). Si otro hilo lanza un cliente a la
+            # vez, list() lanza RuntimeError: es otra pasada.
+            for client in list(_LANZADOS):
+                try:
+                    if client.kill_if_survives(ahora):
+                        log.debug("MCP '%s': seguía vivo al salir; SIGKILL", client.name)
+                except Exception:  # noqa: BLE001 - el proceso está saliendo
+                    pass
+            return
+        except BaseException:  # noqa: BLE001 - otro Ctrl-C a media pasada: se repite
+            continue
 
 
 def terminate_all() -> None:

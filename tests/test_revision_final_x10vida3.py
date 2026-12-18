@@ -1,0 +1,422 @@
+"""Revisión final x10 (diciembre): lo que la revisión de los cabos de la auditoría
+encontró en el apagado, después de 3993c47.
+
+- El Ctrl-C que corta la ESPERA de un cierre MCP (no el cierre): close_all(), en
+  atexit, espera a sus hilos de cierre; el corte cae en `hilo.join()`, el intérprete
+  para esos hilos daemon a medio close() (en la gracia del EOF, antes de su SIGTERM)
+  y el server sobrevivía a Crotolamo. No hacía falta un segundo Ctrl-C a propósito:
+  basta la autorrepetición de la tecla mantenida. Lo mismo con un Ctrl-C en el
+  arranque y otra señal detrás, y con el cierre en serie de respaldo.
+
+Deterministas: en los tests de proceso el corte no se manda, se lanza justo donde
+caería, con el hilo de cierre ya aparcado en su gracia. El hilo no sale de ahí
+hasta el final del test: si el server muere es porque alguien lo remató, no porque
+close() siguió su curso. Y "al salir" corre lo que el bridge apuntó en atexit, en
+el orden de atexit (al revés), no una función elegida a mano.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import signal
+import subprocess
+import sys
+import threading
+from pathlib import Path
+from typing import Any, Callable
+
+import pytest
+
+from crotolamo.core import router
+from crotolamo.mcp import bridge
+from crotolamo.mcp.client import StdioMCPClient
+from crotolamo.settings import Settings
+from crotolamo.tools.base import Registry
+from tests.test_integracion_final3 import _SHELL
+from tests.test_revision_final_x9vida2 import FAKE, RAIZ, _esperar, _recoger, _terco, _vivo
+
+# No contesta nada (el handshake no acaba), no lee stdin (sordo al EOF) e ignora el
+# SIGTERM. Deja su pid en un archivo.
+_MUDO = """\
+import os, signal, sys, time
+signal.signal(signal.SIGTERM, signal.SIG_IGN)
+with open(sys.argv[1] + ".tmp", "w") as f:
+    f.write(str(os.getpid()))
+os.replace(sys.argv[1] + ".tmp", sys.argv[1])
+time.sleep(600)
+"""
+
+
+def _settings(servers: dict[str, Any], startup_timeout_s: float = 10) -> Settings:
+    raw = {"enabled": True, "timeout_s": 5, "startup_timeout_s": startup_timeout_s,
+           "servers": servers}
+    return Settings(raw={"mcp": raw}, user="t", home=Path("/tmp"))
+
+
+def _tercos(tmp_path: Path, nombres: tuple[str, ...]) -> tuple[dict[str, Any], list[Path]]:
+    """Un server terco (wrapper `sh -c`, nieto que ignora el EOF y el SIGTERM) por
+    nombre, cada uno con su archivo de pid."""
+    servers: dict[str, Any] = {}
+    pidfiles: list[Path] = []
+    for nombre in nombres:
+        carpeta = tmp_path / nombre
+        carpeta.mkdir()
+        comando, env, pidfile = _terco(carpeta)
+        servers[nombre] = {"command": comando, "env": env}
+        pidfiles.append(pidfile)
+    return servers, pidfiles
+
+
+@pytest.fixture
+def atexit_del_bridge(monkeypatch):
+    """Lo que el bridge apunta en atexit durante el test, sin apuntarlo de verdad.
+    Da (apuntados, salir): la lista, en el orden en que se apuntaron, y la función
+    que los corre como el intérprete al salir: al revés y cada llamada aislada (lo
+    que lance una no impide la siguiente)."""
+    apuntados: list[Callable[..., object]] = []
+    real = bridge.atexit.register
+
+    def register(func, *args, **kwargs):
+        if getattr(func, "__module__", "") == bridge.__name__:
+            apuntados.append(func)
+            return func
+        return real(func, *args, **kwargs)
+
+    monkeypatch.setattr(bridge, "_ATEXIT_REGISTERED", False)
+    monkeypatch.setattr(bridge.atexit, "register", register)
+
+    def salir() -> None:
+        for func in reversed(apuntados):
+            try:
+                func()
+            except BaseException:  # noqa: BLE001 - como atexit: se avisa y se sigue
+                pass
+
+    return apuntados, salir
+
+
+class _CierresAparcados:
+    """Aparca cada close() (solo en los hilos `mcp-*-cierre`) en su primera espera, la
+    gracia del EOF, y lanza `corte` en el `hilo.join()` de quien los espera cuando
+    los `n` están aparcados. `soltar()` los deja seguir."""
+
+    def __init__(self, monkeypatch, n: int, corte: type[BaseException]) -> None:
+        self.aparcados = threading.Semaphore(0)
+        self.sigue = threading.Event()
+        self.cortes = [corte]
+        espera_real = StdioMCPClient._wait_exit
+        join_real = threading.Thread.join
+        yo = self
+
+        def espera(cliente, proc, timeout):
+            if threading.current_thread().name.endswith("-cierre") and not yo.sigue.is_set():
+                yo.aparcados.release()
+                yo.sigue.wait(30)
+            return espera_real(cliente, proc, timeout)
+
+        def join(hilo, timeout=None):
+            if hilo.name.endswith("-cierre") and yo.cortes:
+                for _ in range(n):
+                    assert yo.aparcados.acquire(timeout=10), "el cierre no llegó a su gracia"
+                raise yo.cortes.pop()()
+            return join_real(hilo, timeout)
+
+        monkeypatch.setattr(StdioMCPClient, "_wait_exit", espera)
+        monkeypatch.setattr(threading.Thread, "join", join)
+        self._join_real = join_real
+
+    def soltar(self) -> None:
+        self.sigue.set()
+        for hilo in threading.enumerate():
+            if hilo.name.endswith("-cierre"):
+                self._join_real(hilo, 15)
+
+
+def _limpiar(pids: list[int], clientes: list[StdioMCPClient]) -> None:
+    for pid in pids:
+        if _vivo(pid):
+            os.kill(pid, signal.SIGKILL)
+    for cliente in clientes:
+        if cliente._proc is not None:
+            _recoger(cliente)
+    bridge.close_all()
+    for name in router.dynamic_groups():
+        router.unregister_group(name)
+
+
+# ---------------------------------------------------------------------------
+# El corte en la espera de un cierre: el server no queda vivo
+# ---------------------------------------------------------------------------
+@pytest.mark.parametrize("corte", [KeyboardInterrupt, SystemExit])
+def test_un_ctrl_c_en_la_espera_de_close_all_no_deja_vivo_al_server(
+        tmp_path, monkeypatch, atexit_del_bridge, corte):
+    """"salir" (o Ctrl-C en el prompt), close_all() en atexit, y otro Ctrl-C mientras
+    espera a su hilo de cierre. Los hilos son daemon: el intérprete los para a medio
+    close(), antes de su SIGTERM."""
+    _, salir = atexit_del_bridge
+    bridge.close_all()
+    servers, pidfiles = _tercos(tmp_path, ("terco",))
+    bridge.register_mcp_tools(Registry(), _settings(servers))
+    cliente = bridge._STATE["terco"].client
+    pid = int(pidfiles[0].read_text())
+    cierres = _CierresAparcados(monkeypatch, 1, corte)
+    try:
+        salir()                                    # lo que corre al salir el proceso
+        assert not cierres.cortes, "el corte no llegó a lanzarse en hilo.join()"
+        assert _esperar(lambda: not _vivo(pid), 3.0), "el server quedó huérfano"
+    finally:
+        cierres.soltar()
+        _limpiar([pid], [cliente])
+
+
+def test_dos_ctrl_c_en_el_arranque_no_dejan_vivos_a_los_servers(
+        tmp_path, monkeypatch, atexit_del_bridge):
+    """Arranque con dos servers que no contestan: Ctrl-C (register_mcp_tools cierra lo
+    lanzado, a la vez y esperando) y otro Ctrl-C en esa espera. El proceso sale y
+    close_all(), en atexit, ya no ve a nadie: el hilo del handshake, al que el
+    close() despertó, sacó al cliente de _STARTING con su cierre aún en marcha.
+    Con UN server el cierre va por el hilo principal y ya lo cubría close()."""
+    _, salir = atexit_del_bridge
+    bridge.close_all()
+    guion = tmp_path / "mudo.py"
+    guion.write_text(_MUDO, encoding="utf-8")
+    pidfiles = [tmp_path / f"mudo{i}.pid" for i in range(2)]
+    servers = {f"mudo{i}": {"command": [sys.executable, str(guion), str(pidfiles[i])]}
+               for i in range(2)}
+    lanzados: list[StdioMCPClient] = []
+    start_real = StdioMCPClient.start
+
+    def start(cliente):
+        lanzados.append(cliente)
+        return start_real(cliente)
+
+    monkeypatch.setattr(StdioMCPClient, "start", start)
+
+    primer_corte = [KeyboardInterrupt]
+    result_real = bridge.Future.result
+
+    def result(futuro, timeout=None):
+        if primer_corte:                           # el hilo principal espera el 1er handshake
+            assert _esperar(lambda: all(p.exists() for p in pidfiles), 10)
+            raise primer_corte.pop()()
+        return result_real(futuro, timeout)
+
+    monkeypatch.setattr(bridge.Future, "result", result)
+    cierres = _CierresAparcados(monkeypatch, 2, KeyboardInterrupt)
+    pids: list[int] = []
+    try:
+        with pytest.raises(KeyboardInterrupt):
+            bridge.register_mcp_tools(Registry(), _settings(servers, startup_timeout_s=30))
+        assert not primer_corte and not cierres.cortes, "no se dieron los dos cortes"
+        pids = [int(p.read_text()) for p in pidfiles]
+        salir()                                    # el shell no atrapa el Ctrl-C: sale
+        assert _esperar(lambda: not any(_vivo(p) for p in pids), 3.0), "servers huérfanos"
+    finally:
+        cierres.soltar()
+        _limpiar(pids or [int(p.read_text()) for p in pidfiles if p.exists()], lanzados)
+
+
+def test_un_ctrl_c_en_el_cierre_en_serie_no_deja_vivo_al_siguiente(
+        tmp_path, monkeypatch, atexit_del_bridge):
+    """Sin hilos libres close_all() cierra en serie, en el hilo principal. El Ctrl-C
+    mata al que se estaba cerrando (el except de close()) y corta el bucle ahí: el
+    siguiente seguía conectado, y vivo al salir."""
+    _, salir = atexit_del_bridge
+    bridge.close_all()
+    servers, pidfiles = _tercos(tmp_path, ("a", "b"))
+    bridge.register_mcp_tools(Registry(), _settings(servers))
+    clientes = [bridge._STATE[n].client for n in ("a", "b")]
+    pids = [int(p.read_text()) for p in pidfiles]
+    start_real = threading.Thread.start
+
+    def start(hilo: threading.Thread) -> None:
+        if hilo.name.endswith("-cierre"):
+            raise RuntimeError("can't start new thread")
+        return start_real(hilo)
+
+    cortes = [KeyboardInterrupt]
+    espera_real = StdioMCPClient._wait_exit
+
+    def espera(cliente, proc, timeout):
+        if cortes:                                 # la gracia del EOF del primero
+            raise cortes.pop()()
+        return espera_real(cliente, proc, timeout)
+
+    monkeypatch.setattr(threading.Thread, "start", start)
+    monkeypatch.setattr(StdioMCPClient, "_wait_exit", espera)
+    try:
+        salir()
+        assert not cortes, "el corte no llegó a lanzarse dentro del primer close()"
+        assert _esperar(lambda: not any(_vivo(p) for p in pids), 3.0), "server huérfano"
+    finally:
+        _limpiar(pids, clientes)
+
+
+# ---------------------------------------------------------------------------
+# El remate en sí (bridge.kill_leftovers)
+# ---------------------------------------------------------------------------
+def test_el_remate_aguanta_otro_ctrl_c_a_media_pasada(tmp_path, monkeypatch):
+    """Una tecla mantenida son ~30 SIGINT por segundo: el que cae DENTRO del remate
+    no lo deja a medias (se repite) ni sale de él (es una llamada de atexit)."""
+    bridge.close_all()
+    servers, pidfiles = _tercos(tmp_path, ("a", "b"))
+    bridge.register_mcp_tools(Registry(), _settings(servers))
+    clientes = [bridge._STATE[n].client for n in ("a", "b")]
+    pids = [int(p.read_text()) for p in pidfiles]
+    cortes = [KeyboardInterrupt, KeyboardInterrupt, KeyboardInterrupt]
+    real = StdioMCPClient.kill_if_survives
+
+    def kill_if_survives(cliente, deadline):
+        if cortes:
+            raise cortes.pop()()
+        return real(cliente, deadline)
+
+    monkeypatch.setattr(StdioMCPClient, "kill_if_survives", kill_if_survives)
+    try:
+        bridge.kill_leftovers()                    # no lanza
+        assert not cortes
+        assert _esperar(lambda: not any(_vivo(p) for p in pids), 3.0), "server huérfano"
+    finally:
+        _limpiar(pids, clientes)
+
+
+def test_el_cierre_de_atexit_remata_en_el_mismo_corte(tmp_path, monkeypatch):
+    """El remate no espera a la siguiente llamada de atexit: va también en el finally
+    del cierre. Entre el corte y esa otra llamada el intérprete escribe la traza del
+    corte, y otro Ctrl-C en ese rato la cortaba al entrar, antes de su primer try
+    (ráfagas de 1000 a 8000 SIGINT por segundo: 7 de 45 salidas con el server vivo)."""
+    bridge.close_all()
+    servers, pidfiles = _tercos(tmp_path, ("terco",))
+    bridge.register_mcp_tools(Registry(), _settings(servers))
+    cliente = bridge._STATE["terco"].client
+    pid = int(pidfiles[0].read_text())
+
+    def cortado() -> None:
+        raise KeyboardInterrupt
+
+    try:
+        with monkeypatch.context() as parche:
+            parche.setattr(bridge, "close_all", cortado)
+            with pytest.raises(KeyboardInterrupt):
+                bridge._cerrar_al_salir()
+        assert _esperar(lambda: not _vivo(pid), 3.0), "el server quedó huérfano"
+    finally:
+        _limpiar([pid], [cliente])
+
+
+def test_el_remate_tiene_ademas_su_propia_llamada_de_atexit(tmp_path, atexit_del_bridge):
+    """Ninguna de las dos es segura sola: un Ctrl-C pendiente justo al entrar corta
+    una función antes de su primer try. Si corta la del cierre (aquí, a mano), el
+    remate de su finally no llega a correr: lo hace la otra llamada de atexit."""
+    apuntados, salir = atexit_del_bridge
+    bridge.close_all()
+    servers, pidfiles = _tercos(tmp_path, ("terco",))
+    bridge.register_mcp_tools(Registry(), _settings(servers))
+    cliente = bridge._STATE["terco"].client
+    pid = int(pidfiles[0].read_text())
+
+    def cortado() -> None:
+        raise KeyboardInterrupt
+
+    try:
+        apuntados[apuntados.index(bridge._cerrar_al_salir)] = cortado
+        salir()
+        assert _esperar(lambda: not _vivo(pid), 3.0), "el server quedó huérfano"
+    finally:
+        _limpiar([pid], [cliente])
+
+
+def test_el_remate_corre_tras_el_cierre_y_no_le_quita_su_gracia_a_nadie(atexit_del_bridge):
+    """Sin corte, la salida sigue siendo la educada: close_all() primero (EOF y su
+    gracia) y el remate después, que ya no encuentra a nadie. Un server que tarda en
+    limpiar tras el EOF termina SOLO (rc 0), no por el SIGKILL del remate."""
+    apuntados, salir = atexit_del_bridge
+    bridge.close_all()
+    lento = {"command": [sys.executable, str(FAKE)], "env": {"FAKE_MCP_EOF_DELAY": "0.3"}}
+    bridge.register_mcp_tools(Registry(), _settings({"lento": lento}))
+    proc = bridge._STATE["lento"].client._proc
+    assert proc is not None
+    try:
+        # atexit corre al revés: el remate se apunta ANTES para correr DESPUÉS.
+        assert apuntados == [bridge.kill_leftovers, bridge._cerrar_al_salir]
+        salir()
+        assert proc.returncode == 0, "el server no terminó su limpieza: lo mataron"
+        assert bridge.connected_servers() == []
+    finally:
+        _limpiar([], [])
+
+
+# ---------------------------------------------------------------------------
+# De punta a punta: el shell de verdad y el Ctrl-C de verdad (SIGINT al proceso)
+# ---------------------------------------------------------------------------
+# Sin esperas a ojo: el server avisa (un archivo) cuando ve el EOF de su stdin, que
+# es cuando close() ya está en su gracia y el hilo principal espera en hilo.join().
+_TERCO_QUE_AVISA = """\
+import os, runpy, signal, sys, time
+signal.signal(signal.SIGTERM, signal.SIG_IGN)
+base, fake = sys.argv[1], sys.argv[2]
+
+
+def marca(nombre):
+    with open(f"{base}.{nombre}.tmp", "w") as f:
+        f.write(str(os.getpid()))
+    os.replace(f"{base}.{nombre}.tmp", f"{base}.{nombre}")
+
+
+dormir = time.sleep
+
+
+def sleep(segundos):
+    if segundos >= 100:  # el FAKE_MCP_EOF_DELAY: el server ya vio el EOF de stdin
+        marca("eof")
+    dormir(segundos)
+
+
+time.sleep = sleep
+marca("pid")
+sys.argv = [fake]
+runpy.run_path(fake, run_name="__main__")
+"""
+
+_SHELL_QUE_SALE_CON_MCP = _SHELL + r'''
+import json
+settings_mod._SETTINGS = Settings(raw={"llm": {"backend": "ollama"}, "mcp": json.loads(sys.argv[2])},
+                                  user="test", home=marca.parent)
+builtins.input = lambda prompt="": "salir"
+from crotolamo.__main__ import main
+raise SystemExit(main(["shell"]))
+'''
+
+
+def test_ctrl_c_durante_el_cierre_mcp_de_la_salida_del_shell(tmp_path):
+    """`python -m crotolamo shell`, "salir", y un Ctrl-C mientras atexit cierra un
+    server que no sale con el EOF ni con el SIGTERM: el shell sale (rc 0) y el
+    server NO queda vivo."""
+    guion = tmp_path / "terco_que_avisa.py"
+    guion.write_text(_TERCO_QUE_AVISA, encoding="utf-8")
+    base = tmp_path / "terco"
+    mcp = {"enabled": True, "timeout_s": 5, "startup_timeout_s": 10,
+           "servers": {"terco": {"command": [sys.executable, str(guion), str(base), str(FAKE)],
+                                 "env": {"FAKE_MCP_EOF_DELAY": "600"}}}}
+    env = {k: v for k, v in os.environ.items() if k != "CROTOLAMO_LLM_BACKEND"}
+    env.update(HOME=str(tmp_path), PYTHONPATH=str(RAIZ))
+    hijo = subprocess.Popen(
+        [sys.executable, "-c", _SHELL_QUE_SALE_CON_MCP, str(tmp_path / "extraido"),
+         json.dumps(mcp)],
+        cwd=RAIZ, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    pid = None
+    errores = ""
+    try:
+        assert _esperar(lambda: Path(f"{base}.eof").exists(), 30), "el cierre MCP no empezó"
+        pid = int(Path(f"{base}.pid").read_text())
+        hijo.send_signal(signal.SIGINT)            # otro Ctrl-C, en plena gracia del EOF
+        _, errores = hijo.communicate(timeout=20)
+        assert _esperar(lambda: not _vivo(pid), 3.0), f"el server sobrevivió al shell\n{errores}"
+    finally:
+        if hijo.poll() is None:
+            hijo.kill()
+            hijo.communicate()
+        if pid is not None and _vivo(pid):
+            os.killpg(pid, signal.SIGKILL)
+    assert hijo.returncode == 0, errores
