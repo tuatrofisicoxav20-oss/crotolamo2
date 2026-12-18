@@ -38,9 +38,11 @@ tool-call del LLM -> guard (rutas, recursivo) -> confirmación -> tools/call -> 
   porque el server no lee, no hay EOF posible: tras 1 s se pasa directo al
   SIGTERM. Peor caso ~6 s por server. Si un Ctrl-C corta esa salida mientras
   espera a los cierres, detrás corre `kill_leftovers()` (en el mismo `atexit`
-  y en una llamada propia): SIGKILL, sin esperar, al grupo de lo que siga vivo
-  o reteniendo las tuberías. Quien corta se va, pero no deja servers
-  huérfanos; sin corte no hace nada. El apagado por señal (`terminate_all()`)
+  y en una llamada propia): SIGKILL, sin esperar, al grupo de cada server cuyo
+  cierre no terminó y que siga vivo o reteniendo las tuberías. Quien corta se
+  va, pero no deja servers huérfanos; sin corte no hace nada (al server que ya
+  recorrió su cierre entero no se le manda nada más: su número de grupo ya no
+  es nuestro). El apagado por señal (`terminate_all()`)
   no espera a nadie: cierra stdin (si no hay un envío atascado) y manda SIGTERM
   al grupo. Al final de ese apagado, tras el vaciado (acotado) de la Memoria y
   justo antes del idle del HUD y del `os._exit`, el listener llama a

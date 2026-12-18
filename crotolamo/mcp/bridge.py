@@ -508,7 +508,10 @@ _TERMINATED: dict[StdioMCPClient, float] = {}
 # close() despierta, los saca con _abandon).
 _LANZADOS: weakref.WeakSet[StdioMCPClient] = weakref.WeakSet()
 # Pasadas del remate: cada una dura microsegundos y una tecla mantenida son
-# ~30 SIGINT por segundo; con esto no hay racha de Ctrl-C que lo deje a medias.
+# ~30 SIGINT por segundo: a ritmo de teclado ninguna racha de Ctrl-C lo deja a
+# medias. Con ráfagas de miles de SIGINT por segundo sí puede quedar cortado
+# (otro Ctrl-C al entrar, o mientras se atiende el anterior): el límite medido
+# está en docs/AUDITORIA_2026-11-20.md, §12.1.
 _REMATE_INTENTOS = 50
 _MARCA_ENV = "CROTOLAMO_MCP_LANZAMIENTO"
 _LANZAMIENTOS = itertools.count(1)
@@ -1139,8 +1142,9 @@ def _cerrar_al_salir() -> None:
 
 def kill_leftovers() -> None:
     """Último recurso de la salida normal (atexit, DESPUÉS de close_all): SIGKILL,
-    sin esperar, al grupo de cada server lanzado que siga vivo o reteniendo sus
-    tuberías. Con todo cerrado no hace nada (microsegundos).
+    sin esperar, al grupo de cada server lanzado cuyo cierre no terminó y que
+    siga vivo o reteniendo sus tuberías. Con todo cerrado no hace nada
+    (microsegundos).
 
     close_all() espera a sus hilos de cierre, y esa espera la corta un Ctrl-C
     (KeyboardInterrupt en hilo.join(); atexit lo avisa y sigue). Los hilos son
@@ -1154,7 +1158,21 @@ def kill_leftovers() -> None:
     Quien corta se va, como en close(): se mata sin más, también al server
     lento pero bien hecho que estaba a media limpieza tras el EOF. Solo pasa si
     el patrón cortó la salida; sin corte, close_all() ya esperó a todos.
-    Nunca lanza, y un Ctrl-C que caiga dentro no lo deja a medias: se repite."""
+
+    Solo toca a los clientes cuyo close() NO terminó (ver close_finished). Al
+    que sí lo terminó ya se le mandó todo (EOF, SIGTERM, SIGKILL) y su pid ya
+    está recogido: si sigue en _LANZADOS es porque un descendiente suelto, en
+    otra sesión, retiene las tuberías (su hilo lector sigue vivo). A ese no lo
+    alcanza una señal al grupo, y el número del grupo ya no es nuestro: un
+    server retirado a media sesión puede llevar horas así, y el kernel pudo
+    darle ese pid a otro proceso. El remate lo mataba, en una salida normal.
+
+    Lo que falle al rematar a un cliente no sale de aquí ni deja sin rematar a
+    los demás, y un Ctrl-C que caiga a media pasada no lo deja a medias: se
+    repite. El límite: sí sale de aquí, con la pasada sin hacer o sin acabar, el
+    Ctrl-C que está pendiente al entrar (antes del `try`) y el que llega
+    mientras se atiende el anterior (en el `except`). A ritmo de teclado no se
+    dan; por eso, además, va dos veces (ver _ensure_atexit)."""
     for _ in range(_REMATE_INTENTOS):
         try:
             ahora = time.monotonic()
@@ -1163,6 +1181,8 @@ def kill_leftovers() -> None:
             # vez, list() lanza RuntimeError: es otra pasada.
             for client in list(_LANZADOS):
                 try:
+                    if client.close_finished:
+                        continue
                     if client.kill_if_survives(ahora):
                         log.debug("MCP '%s': seguía vivo al salir; SIGKILL", client.name)
                 except Exception:  # noqa: BLE001 - el proceso está saliendo

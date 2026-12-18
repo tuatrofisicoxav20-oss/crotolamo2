@@ -213,6 +213,9 @@ class StdioMCPClient:
         self._dead = False
         self._dead_reason = ""
         self._closed = False
+        # close() llegó al final de su escalada (EOF -> SIGTERM -> SIGKILL): al
+        # grupo ya se le mandó todo lo que se le podía mandar. Ver close_finished.
+        self._close_finished = False
 
     # ------------------------------------------------------------------
     # Ciclo de vida
@@ -228,6 +231,22 @@ class StdioMCPClient:
     def dead_reason(self) -> str:
         """Por qué se dio el transporte por roto ("" mientras no lo esté)."""
         return self._dead_reason
+
+    @property
+    def close_finished(self) -> bool:
+        """True si close() recorrió ENTERA su escalada (EOF, SIGTERM, SIGKILL) sin
+        que nadie lo cortase: al grupo ya se le mandó todo lo que se le podía
+        mandar. Lo normal desde ahí es que el pid del server esté recogido y su
+        número de grupo ya no sea nuestro. Si un descendiente suelto (otra
+        sesión) sigue reteniendo las tuberías, el hilo lector sigue vivo, pero
+        otra señal a ese grupo no alcanza a nadie nuestro y, con el pid
+        reutilizado, alcanza a un proceso ajeno. Para bridge.kill_leftovers.
+
+        Un close() cortado (Ctrl-C o SystemExit a media escalada) NO la pone: a
+        ese cliente lo sigue rematando la salida. Ninguna interfaz de hoy sigue
+        viva tras ese corte; un programa que usara el bridge y lo atrapase
+        volvería a señalar a ese grupo al salir."""
+        return self._close_finished
 
     def start(self) -> None:
         """Lanza el proceso y los hilos lector (stdout) y drenador (stderr)."""
@@ -367,6 +386,7 @@ class StdioMCPClient:
             if proc.poll() is None or any(t.is_alive() for t in self._pipe_threads()):
                 self._signal_group(proc, signal.SIGKILL)
             raise
+        self._close_finished = True
         if not stdin_closed:
             self._close_stdin(_EOF_GRACE_S)
         for thread, pipe in ((self._reader, proc.stdout), (self._stderr_thread, proc.stderr)):

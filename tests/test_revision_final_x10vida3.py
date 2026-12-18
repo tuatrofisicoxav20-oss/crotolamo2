@@ -353,6 +353,55 @@ def test_el_remate_corre_tras_el_cierre_y_no_le_quita_su_gracia_a_nadie(atexit_d
         _limpiar([], [])
 
 
+# Un server que, antes de atender, abre un proceso SUELTO (su propia sesión) sin
+# redirigirle la salida: el suelto hereda stdout y stderr, que son las tuberías
+# del cliente. Es lo que hace la tool de un server que "abre una app".
+_CON_UN_SUELTO = """\
+import os, runpy, subprocess, sys
+suelto = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"],
+                          start_new_session=True)
+with open(sys.argv[1] + ".tmp", "w") as f:
+    f.write(str(suelto.pid))
+os.replace(sys.argv[1] + ".tmp", sys.argv[1])
+fake = sys.argv[2]
+sys.argv = [fake]
+runpy.run_path(fake, run_name="__main__")
+"""
+
+
+def test_el_remate_no_senala_al_grupo_de_un_cierre_que_ya_termino(tmp_path, monkeypatch):
+    """Un server retirado a media sesión con un descendiente suelto que retiene las
+    tuberías: su close() terminó (EOF, SIGTERM, SIGKILL), su pid está recogido, pero
+    su hilo lector sigue vivo y el cliente sigue en _LANZADOS. El remate de la salida
+    no puede mandar SIGKILL a ese número de grupo: ya no es del server, y si el
+    kernel se lo dio a otro proceso (líder de su grupo), mataba a un ajeno."""
+    bridge.close_all()
+    guion = tmp_path / "con_suelto.py"
+    guion.write_text(_CON_UN_SUELTO, encoding="utf-8")
+    pidfile = tmp_path / "suelto.pid"
+    registry = Registry()
+    bridge.register_mcp_tools(registry, _settings(
+        {"fuga": {"command": [sys.executable, str(guion), str(pidfile), str(FAKE)]}}))
+    cliente = bridge._STATE["fuga"].client
+    assert cliente._proc is not None
+    pid = cliente._proc.pid
+    suelto = int(pidfile.read_text())
+    senales: list[tuple[int, int]] = []
+    try:
+        assert bridge.unregister_server(registry, "fuga")      # ~5 s: nadie suelta las tuberías
+        assert cliente._proc.returncode is not None and cliente._pipe_threads(), \
+            "el escenario no se dio: el suelto no retiene las tuberías"
+        assert cliente in bridge._LANZADOS
+        with monkeypatch.context() as parche:
+            parche.setattr(os, "killpg", lambda pgid, sig: senales.append((pgid, sig)))
+            bridge.kill_leftovers()
+        assert (pid, signal.SIGKILL) not in senales, "SIGKILL a un grupo que ya no es del server"
+    finally:
+        if _vivo(suelto):
+            os.kill(suelto, signal.SIGKILL)
+        _limpiar([], [])
+
+
 # ---------------------------------------------------------------------------
 # De punta a punta: el shell de verdad y el Ctrl-C de verdad (SIGINT al proceso)
 # ---------------------------------------------------------------------------
