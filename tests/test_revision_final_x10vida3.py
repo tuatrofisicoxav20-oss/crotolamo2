@@ -7,6 +7,9 @@ encontró en el apagado, después de 3993c47.
   y el server sobrevivía a Crotolamo. No hacía falta un segundo Ctrl-C a propósito:
   basta la autorrepetición de la tecla mantenida. Lo mismo con un Ctrl-C en el
   arranque y otra señal detrás, y con el cierre en serie de respaldo.
+- La señal repetida reiniciaba el apagado por señal del listener, anidada dentro
+  del primero: con la tecla mantenida la pila se agotaba y el remate (SIGKILL) de
+  los servers que ignoran el SIGTERM se perdía.
 
 Deterministas: en los tests de proceso el corte no se manda, se lanza justo donde
 caería, con el hilo de cierre ya aparcado en su gracia. El hilo no sale de ahí
@@ -17,6 +20,7 @@ el orden de atexit (al revés), no una función elegida a mano.
 
 from __future__ import annotations
 
+import collections
 import json
 import os
 import signal
@@ -33,6 +37,8 @@ from crotolamo.mcp import bridge
 from crotolamo.mcp.client import StdioMCPClient
 from crotolamo.settings import Settings
 from crotolamo.tools.base import Registry
+from interfaces import listener
+from tests.test_auditoria_voice_listener import _parchear_salida, _Salida
 from tests.test_integracion_final3 import _SHELL
 from tests.test_revision_final_x9vida2 import FAKE, RAIZ, _esperar, _recoger, _terco, _vivo
 
@@ -420,3 +426,46 @@ def test_ctrl_c_durante_el_cierre_mcp_de_la_salida_del_shell(tmp_path):
         if pid is not None and _vivo(pid):
             os.killpg(pid, signal.SIGKILL)
     assert hijo.returncode == 0, errores
+
+
+# ---------------------------------------------------------------------------
+# El listener: la señal repetida no reinicia el apagado
+# ---------------------------------------------------------------------------
+def test_la_senal_repetida_no_reinicia_el_apagado_del_listener(tmp_path, monkeypatch):
+    """Cada señal que llega con _graceful_exit en marcha corre el manejador OTRA VEZ,
+    anidado justo donde el primero esperaba. Antes cada una repetía el apagado entero
+    (otro SIGTERM a los servers MCP, otro vaciado, otra espera) y gastaba pila: con
+    ~140 anidadas kill_if_survives lanzaba RecursionError, el best-effort se lo
+    tragaba y os._exit salía sin rematar a los servers que ignoran el SIGTERM.
+    Sin señales ni azar: el doble del remate llama al manejador como el intérprete."""
+    _parchear_salida(monkeypatch, tmp_path / "hud_state.json")
+    pasos: collections.Counter[str] = collections.Counter()
+    monkeypatch.setattr(listener, "_terminate_media_follower_best_effort", lambda: None)
+    monkeypatch.setattr(listener, "_terminate_mcp_best_effort", lambda: pasos.update(["sigterm"]))
+    monkeypatch.setattr(listener, "_flush_memoria_best_effort", lambda *a, **k: None)
+
+    def rematar(deadline=None):
+        pasos.update(["remate"])
+        if pasos["remate"] == 1:
+            for _ in range(3):  # tres señales más mientras espera a los servers
+                listener._graceful_exit(signal.SIGINT, None)
+
+    monkeypatch.setattr(listener, "_kill_mcp_survivors_best_effort", rematar)
+    with pytest.raises(_Salida):
+        listener._graceful_exit(signal.SIGINT, None)
+    assert pasos == {"sigterm": 1, "remate": 1}
+
+
+def test_tras_un_apagado_que_no_salio_el_manejador_vuelve_a_valer(tmp_path, monkeypatch):
+    """Guarda del arreglo: la marca de "ya apagando" no se queda puesta si os._exit
+    no llegó a salir (aquí lo sustituye el test): la señal siguiente apaga otra vez."""
+    _parchear_salida(monkeypatch, tmp_path / "hud_state.json")
+    veces: list[int] = []
+    monkeypatch.setattr(listener, "_terminate_media_follower_best_effort", lambda: None)
+    monkeypatch.setattr(listener, "_terminate_mcp_best_effort", lambda: veces.append(1))
+    monkeypatch.setattr(listener, "_flush_memoria_best_effort", lambda *a, **k: None)
+    monkeypatch.setattr(listener, "_kill_mcp_survivors_best_effort", lambda deadline=None: None)
+    for _ in range(2):
+        with pytest.raises(_Salida):
+            listener._graceful_exit(signal.SIGTERM, None)
+    assert len(veces) == 2

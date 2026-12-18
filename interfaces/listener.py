@@ -373,7 +373,34 @@ def _restore_media_best_effort() -> None:
         pass
 
 
+# _graceful_exit ya está en marcha. Una señal que llega detrás (la tecla Ctrl-C
+# mantenida, los dos SIGHUP de cerrar la ventana) corre el manejador OTRA VEZ,
+# anidado dentro del primero, justo donde este esperaba. Cada nivel repetía el
+# apagado entero (otro SIGTERM a los servers, otro vaciado, otro "apagado" en
+# pantalla) y gastaba pila: con ~140 señales en la espera del SIGKILL (2 s),
+# kill_if_survives lanzaba RecursionError, el best-effort se lo tragaba y
+# os._exit salía sin rematar a los servers MCP que ignoran el SIGTERM.
+_APAGANDO = False
+
+
 def _graceful_exit(signum, _frame) -> None:
+    """El apagado por señal, UNA vez (ver _apagar): la señal repetida no hace nada.
+
+    No se pierde ninguna válvula: repetir la señal nunca aceleró la salida (la
+    alargaba), y todos los pasos de _apagar están acotados."""
+    global _APAGANDO
+    if _APAGANDO:
+        return
+    _APAGANDO = True
+    try:
+        _apagar(signum, _frame)
+    finally:
+        # Solo se llega aquí si os._exit no salió (los tests lo sustituyen): sin
+        # reponerla, el siguiente apagado del mismo proceso no haría nada.
+        _APAGANDO = False
+
+
+def _apagar(signum, _frame) -> None:
     """Apagado a prueba de core-dumps cuando corre como servicio (systemd).
 
     Con los modelos de voz cargados (onnxruntime/torch) y el micrófono abierto por
