@@ -1087,7 +1087,13 @@ for _ in range(1000):
     time.sleep(0.01)
 print("listo", mon._follower.pid, flush=True)
 if {modo!r} == "senal":
-    time.sleep(60)
+    # En tramos y no un solo time.sleep(60): la señal que llega entre el último
+    # chequeo del intérprete y la syscall la apunta el manejador C, pero el sleep
+    # ya no despierta y el manejador de Python no corre hasta que vuelve (el test
+    # agotaría sus 20 s con el listener bien). Mismo hueco que 3993c47 cerró en
+    # los hijos de test_auditoria_voice_listener y test_integracion_final3.
+    for _ in range(1200):
+        time.sleep(0.05)
 # "fin": sale sin stop(), como un return temprano o una excepción de run_listen
 sys.stdin.readline()
 '''
@@ -1243,7 +1249,10 @@ for _ in range(1000):
         break
     time.sleep(0.01)
 print("listo", mon._follower.pid, flush=True)
-time.sleep(60)
+# En tramos, por lo mismo que el hijo de _SCRIPT_LISTENER: una señal apuntada
+# justo antes de la syscall no interrumpe un sleep único.
+for _ in range(1200):
+    time.sleep(0.05)
 '''
 
 
