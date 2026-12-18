@@ -264,8 +264,10 @@ def test_un_ctrl_c_en_el_cierre_en_serie_no_deja_vivo_al_siguiente(
 # El remate en sí (bridge.kill_leftovers)
 # ---------------------------------------------------------------------------
 def test_el_remate_aguanta_otro_ctrl_c_a_media_pasada(tmp_path, monkeypatch):
-    """Una tecla mantenida son ~30 SIGINT por segundo: el que cae DENTRO del remate
-    no lo deja a medias (se repite) ni sale de él (es una llamada de atexit)."""
+    """Una tecla mantenida son ~30 SIGINT por segundo: el que cae a media pasada del
+    remate (dentro de su `try`) no lo deja a medias (se repite) ni sale de él (es una
+    llamada de atexit). El que llega al entrar o mientras se atiende el anterior sí
+    sale: es el límite de las ráfagas, y por eso el remate va dos veces."""
     bridge.close_all()
     servers, pidfiles = _tercos(tmp_path, ("a", "b"))
     bridge.register_mcp_tools(Registry(), _settings(servers))
@@ -283,6 +285,58 @@ def test_el_remate_aguanta_otro_ctrl_c_a_media_pasada(tmp_path, monkeypatch):
     try:
         bridge.kill_leftovers()                    # no lanza
         assert not cortes
+        assert _esperar(lambda: not any(_vivo(p) for p in pids), 3.0), "server huérfano"
+    finally:
+        _limpiar(pids, clientes)
+
+
+def test_el_fallo_de_un_cliente_no_deja_sin_rematar_al_siguiente(tmp_path, monkeypatch):
+    """Best-effort por cliente: si rematar a uno lanza (una excepción cualquiera, no un
+    corte), el siguiente se remata igual. Sin eso la pasada se repetía 50 veces
+    tropezando en el mismo y el de detrás quedaba vivo."""
+    bridge.close_all()
+    servers, pidfiles = _tercos(tmp_path, ("a", "b"))
+    bridge.register_mcp_tools(Registry(), _settings(servers))
+    clientes = [bridge._STATE[n].client for n in ("a", "b")]
+    pids = [int(p.read_text()) for p in pidfiles]
+    real = StdioMCPClient.kill_if_survives
+
+    def kill_if_survives(cliente, deadline):
+        if cliente is clientes[0]:
+            raise OSError("no pude rematarlo")
+        return real(cliente, deadline)
+
+    monkeypatch.setattr(bridge, "_LANZADOS", list(clientes))   # el orden de la pasada, fijado
+    monkeypatch.setattr(StdioMCPClient, "kill_if_survives", kill_if_survives)
+    try:
+        bridge.kill_leftovers()                    # no lanza
+        assert _esperar(lambda: not _vivo(pids[1]), 3.0), "el siguiente quedó sin rematar"
+    finally:
+        _limpiar(pids, clientes)
+
+
+def test_el_remate_no_espera_a_nadie(tmp_path, monkeypatch):
+    """SIGKILL sin esperar: quien corta se va. El plazo que el remate le pasa a cada
+    cliente ya está vencido al llamarlo. Si le diera gracia, el Ctrl-C dejaría de
+    acortar la salida y, con la tecla mantenida, otro corte caería en esa espera con
+    el server aún vivo. Sin reloj de pared: se mira el plazo, no lo que tarda."""
+    bridge.close_all()
+    servers, pidfiles = _tercos(tmp_path, ("a", "b"))
+    bridge.register_mcp_tools(Registry(), _settings(servers))
+    clientes = [bridge._STATE[n].client for n in ("a", "b")]
+    pids = [int(p.read_text()) for p in pidfiles]
+    margenes: dict[str, float] = {}
+    real = StdioMCPClient.kill_if_survives
+
+    def kill_if_survives(cliente, deadline):
+        margenes[cliente.name] = deadline - time.monotonic()
+        return real(cliente, deadline)
+
+    monkeypatch.setattr(StdioMCPClient, "kill_if_survives", kill_if_survives)
+    try:
+        bridge.kill_leftovers()
+        assert {"a", "b"} <= set(margenes), margenes
+        assert max(margenes.values()) <= 0, f"el remate da plazo: {margenes}"
         assert _esperar(lambda: not any(_vivo(p) for p in pids), 3.0), "server huérfano"
     finally:
         _limpiar(pids, clientes)
@@ -440,6 +494,10 @@ import json
 settings_mod._SETTINGS = Settings(raw={"llm": {"backend": "ollama"}, "mcp": json.loads(sys.argv[2])},
                                   user="test", home=marca.parent)
 builtins.input = lambda prompt="": "salir"
+# Con la suite lanzada en segundo plano (`pytest &`, nohup) este proceso hereda SIGINT
+# en SIG_IGN y CPython no instala su manejador: el Ctrl-C del test se ignoraba, close()
+# seguía su curso (3 s, SIGKILL incluido) y el test pasaba sin haber cortado nada.
+signal.signal(signal.SIGINT, signal.default_int_handler)
 from crotolamo.__main__ import main
 raise SystemExit(main(["shell"]))
 '''
@@ -468,11 +526,18 @@ def test_ctrl_c_durante_el_cierre_mcp_de_la_salida_del_shell(tmp_path):
         pid = int(Path(f"{base}.pid").read_text())
         hijo.send_signal(signal.SIGINT)            # otro Ctrl-C, en plena gracia del EOF
         _, errores = hijo.communicate(timeout=20)
+        # El corte llegó de verdad (atexit lo avisa en stderr). Sin esto, un Ctrl-C que
+        # no corta nada deja que close() mate al server por su cuenta: verde en vacío.
+        assert "KeyboardInterrupt" in errores, f"el Ctrl-C no cortó la salida\n{errores}"
         assert _esperar(lambda: not _vivo(pid), 3.0), f"el server sobrevivió al shell\n{errores}"
     finally:
         if hijo.poll() is None:
             hijo.kill()
             hijo.communicate()
+        # También si el test falló antes de leer el pid: muerto el shell, el server ve
+        # el EOF y se queda sus 600 s (FAKE_MCP_EOF_DELAY), sordo al SIGTERM.
+        if pid is None and Path(f"{base}.pid").exists():
+            pid = int(Path(f"{base}.pid").read_text())
         if pid is not None and _vivo(pid):
             os.killpg(pid, signal.SIGKILL)
     assert hijo.returncode == 0, errores

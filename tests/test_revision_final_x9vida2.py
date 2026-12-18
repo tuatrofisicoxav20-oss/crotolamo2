@@ -168,6 +168,56 @@ def test_un_close_cortado_en_la_gracia_del_sigterm_no_deja_vivo_al_nieto(tmp_pat
         _recoger(client)
 
 
+# Contesta el handshake, cierra SUS extremos de stdout y stderr (los dos hilos del
+# cliente ven EOF y salen) y se queda: sordo al EOF de stdin y al SIGTERM.
+_SIN_TUBERIAS = """\
+import json, os, signal, sys, time
+signal.signal(signal.SIGTERM, signal.SIG_IGN)
+for linea in sys.stdin:
+    mensaje = json.loads(linea)
+    if mensaje.get("method") == "initialize":
+        print(json.dumps({"jsonrpc": "2.0", "id": mensaje["id"], "result": {
+            "protocolVersion": mensaje["params"]["protocolVersion"], "capabilities": {},
+            "serverInfo": {"name": "sin-tuberias", "version": "0"}}}), flush=True)
+    elif mensaje.get("method") == "notifications/initialized":
+        break
+os.close(1)
+os.close(2)
+time.sleep(600)
+"""
+
+
+@pytest.mark.parametrize("corte", [KeyboardInterrupt, SystemExit])
+def test_un_close_cortado_no_deja_vivo_al_server_que_solto_sus_tuberias(tmp_path, monkeypatch,
+                                                                       corte):
+    """La PRIMERA mitad de la condición de close(): el hijo directo sigue vivo y nadie
+    retiene ya las tuberías (el server cerró su stdout y su stderr, los dos hilos del
+    cliente salieron). Con mirar solo las tuberías, el corte lo dejaba vivo."""
+    script = tmp_path / "sin_tuberias.py"
+    script.write_text(_SIN_TUBERIAS, encoding="utf-8")
+    client = StdioMCPClient("sin-tuberias", [sys.executable, str(script)])
+    client.start()
+    proc = client._proc
+    assert proc is not None
+    pid = proc.pid
+
+    def cortado(p, timeout):
+        raise corte()
+
+    try:
+        client.initialize(timeout=10)
+        assert _esperar(lambda: not client._pipe_threads()), "los hilos no vieron el EOF"
+        assert _vivo(pid), "el server tenía que seguir vivo sin sus tuberías"
+        monkeypatch.setattr(client, "_wait_exit", cortado)
+        with pytest.raises(corte):
+            client.close()
+        assert _esperar(lambda: not _vivo(pid), 3.0), "el server quedó huérfano"
+    finally:
+        if _vivo(pid):
+            os.kill(pid, signal.SIGKILL)
+        _recoger(client)
+
+
 def test_el_sigterm_del_shell_a_medio_retiro_no_deja_vivo_al_server(tmp_path):
     """El caso entero, con la señal de verdad: el shell (hilo principal) retira un
     server colgado tras su segundo timeout y, en la gracia del EOF, llega el
